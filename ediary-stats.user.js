@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.10.1
+// @version      1.11.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,7 +17,7 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.10.1';
+  const VERSION = '1.11.0';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
@@ -36,7 +36,10 @@
       animation: eds-shine 3s ease-in-out infinite; }
     html.eds-dark .eds-ten::after { background-image: linear-gradient(110deg, transparent 35%, rgba(255,255,255,.2) 50%, transparent 65%); }
     @keyframes eds-shine { 0% { background-position: 150% 0; } 60%, 100% { background-position: -100% 0; } }
-    @media (prefers-reduced-motion: reduce) { .eds-ten::after { animation: none; display: none; } }`;
+    @media (prefers-reduced-motion: reduce) { .eds-ten::after { animation: none; display: none; } }
+    .eds-new { box-shadow: inset 0 0 0 2px #F14343, 0 0 12px rgba(241,67,67,.55); animation: eds-glow 1.6s ease-in-out infinite; }
+    @keyframes eds-glow { 50% { box-shadow: inset 0 0 0 2px #F14343, 0 0 2px rgba(241,67,67,.2); } }
+    @media (prefers-reduced-motion: reduce) { .eds-new { animation: none; } }`;
   const RC = { on: false, done: new Set(), orig: new WeakMap() };
 
   function parseColor(s) {
@@ -171,6 +174,18 @@
       if (S.base && S.base !== base) S.data = null; // сменили ребёнка — сбросить кэш
       S.base = base;
       updateFab();
+      // Сайт сам грузит неделю уроков — забираем ответ себе: это кэш и источник «новых отметок», без лишних запросов
+      const wk = /\/lessons\?week_activity_uuid=([^&]+)/.exec(String(url));
+      if (wk) {
+        const uuid = decodeURIComponent(wk[1]);
+        this.addEventListener('load', () => {
+          try {
+            if (this.status !== 200 || S.base !== base) return;
+            const d = this.responseType === 'json' ? this.response : JSON.parse(this.responseText);
+            if (Array.isArray(d)) gotWeek(uuid, d);
+          } catch (e) { /* не наш формат — пропускаем */ }
+        });
+      }
     }
     return xOpen.apply(this, arguments);
   };
@@ -239,19 +254,66 @@
     }
     return c.weeks;
   }
+  // Недели храним и на устройстве (localStorage): старые недели почти не меняются, поэтому повторно их не качаем.
+  // Неделя старше 2 недель берётся из памяти до 7 дней; свежие недели — всегда с сервера. «Обновить» очищает всё.
+  const LS_WEEKS = 'ediary-stats-weeks';
+  let lsw = null, lswTimer = 0;
+  function weeksStore() {
+    if (!lsw || lsw.base !== S.base) {
+      try { lsw = JSON.parse(localStorage.getItem(LS_WEEKS) || 'null'); } catch (e) { lsw = null; }
+      if (!lsw || lsw.base !== S.base) lsw = { base: S.base, weeks: {} };
+    }
+    return lsw;
+  }
+  function weeksStorePut(uuid, days) {
+    weeksStore().weeks[uuid] = { d: days, at: Date.now() };
+    clearTimeout(lswTimer);
+    lswTimer = setTimeout(() => { try { localStorage.setItem(LS_WEEKS, JSON.stringify(lsw)); } catch (e) { /* место кончилось — работаем без кэша */ } }, 800);
+  }
+  function weeksStoreClear() { lsw = { base: S.base, weeks: {} }; try { localStorage.removeItem(LS_WEEKS); } catch (e) { /* ок */ } }
+  // Храним только нужные поля урока
+  const trimDays = days => (days || []).map(d => ({ date: d.date, slots: (d.slots || []).map(x => x && ({
+    subject_id: x.subject_id, subject_title: x.subject_title, homework: x.homework, lesson_mark: x.lesson_mark,
+  })) }));
+  function gotWeek(uuid, raw) {
+    const days = trimDays(raw);
+    const c = cache();
+    c.dv[uuid] = days;
+    c.days[uuid] = Promise.resolve(days);
+    weeksStorePut(uuid, days);
+    noteMarks(days);
+    return days;
+  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
   function weekDays(uuid) {
     const c = cache();
     if (!c.days[uuid]) {
-      c.days[uuid] = api(`${S.base}/lessons?week_activity_uuid=${encodeURIComponent(uuid)}`).then(d => (c.dv[uuid] = d || []));
-      c.days[uuid].catch(() => { delete c.days[uuid]; });
+      const w = (c.weeksV || []).find(x => x.uuid === uuid);
+      const kept = weeksStore().weeks[uuid];
+      if (kept && w && w.end_ts < Date.now() - 14 * 864e5 && Date.now() - kept.at < 7 * 864e5) {
+        c.dv[uuid] = kept.d;
+        c.days[uuid] = Promise.resolve(kept.d);
+      } else {
+        c.days[uuid] = api(`${S.base}/lessons?week_activity_uuid=${encodeURIComponent(uuid)}`)
+          .then(async d => { await sleep(150); return gotWeek(uuid, d); }); // небольшая пауза — запросы не идут пачкой
+        c.days[uuid].catch(() => { delete c.days[uuid]; });
+      }
     }
     return c.days[uuid];
+  }
+  function getActs() {
+    const c = cache();
+    if (!c.acts) {
+      c.acts = api(`${API}/time_activities`).then(a => (S.actsV = a));
+      c.acts.catch(() => { if (S.cache === c) c.acts = null; });
+    }
+    return c.acts;
   }
 
   async function load(onProgress) {
     const [weeks, activities, subjects, finals] = await Promise.all([
       getWeeks(),
-      api(`${API}/time_activities`),
+      getActs(),
       api(`${S.base}/educational_subjects`),
       api(`${S.base}/final/whole`).catch(() => ({ marks: {} })),
     ]);
@@ -259,7 +321,7 @@
     const past = weeks.filter(w => w.start_ts <= now);
     const marks = [];
     let done = 0;
-    await pool(past, 4, async w => {
+    await pool(past, 2, async w => {
       const days = await weekDays(w.uuid);
       for (const d of days) for (const s of d.slots || []) {
         if (s.lesson_mark) marks.push({ date: d.date, subject: s.subject_id, title: s.subject_title, q: w.time_activity_id, ...s.lesson_mark });
@@ -269,6 +331,86 @@
     marks.sort((a, b) => a.date - b.date);
     const quarters = activities.filter(a => a.type === 'QUARTER').sort((a, b) => a.start_date - b.start_date);
     return { marks, quarters, subjects, finals: finals.marks || {}, loadedAt: now };
+  }
+
+  // ---------- Новые отметки ----------
+  // Помним все отметки, которые уже видели (по ребёнку). Новая = которой не было. Первый раз всё недавнее считаем «виденным».
+  const LS_SEEN = 'ediary-stats-seen';
+  let seen = null;
+  S.newMarks = new Set();
+  function seenStore() {
+    if (!seen || seen.base !== S.base) {
+      let o = null;
+      try { o = JSON.parse(localStorage.getItem(LS_SEEN) || 'null'); } catch (e) { o = null; }
+      seen = o && o.base === S.base ? { base: S.base, keys: new Set(o.keys || []), floor: o.floor || '' } : { base: S.base, keys: new Set(), floor: null };
+    }
+    return seen;
+  }
+  function seenSave() {
+    const keys = [...seen.keys].slice(-4000);
+    try { localStorage.setItem(LS_SEEN, JSON.stringify({ base: seen.base, keys, floor: seen.floor })); } catch (e) { /* ок */ }
+  }
+  // Ключ отметки: день | предмет | отметка | номер повтора в этот день
+  function markKeys(days) {
+    const out = [];
+    for (const d of days || []) {
+      const dk = dayKey(dayTs(d)), cnt = {};
+      for (const x of d.slots || []) {
+        if (!x || !x.lesson_mark || !x.lesson_mark.mark) continue;
+        const k = `${dk}|${x.subject_title}|${x.lesson_mark.mark}`;
+        cnt[k] = (cnt[k] || 0) + 1;
+        out.push({ key: `${k}|${cnt[k]}`, short: k, dk });
+      }
+    }
+    return out;
+  }
+  function noteMarks(days) {
+    if (!S.base) return;
+    const st = seenStore();
+    if (st.floor === null) return; // ещё не «засеяли» — см. seedSeen()
+    let n = 0;
+    for (const m of markKeys(days)) if (m.dk >= st.floor && !st.keys.has(m.key) && !S.newMarks.has(m.key)) { S.newMarks.add(m.key); n++; }
+    if (n) updateBadges();
+  }
+  let seeding = false;
+  async function seedSeen() {
+    if (seeding || !S.base || !currentToken() || seenStore().floor !== null) return;
+    seeding = true;
+    try {
+      const weeks = await getWeeks();
+      const now = Date.now(), recent = weeks.filter(w => w.start_ts <= now).slice(-3); // последние 3 недели
+      const st = seenStore();
+      for (const w of recent) for (const m of markKeys(await weekDays(w.uuid))) st.keys.add(m.key);
+      st.floor = dayKey(now - 21 * 864e5); // что старше — никогда не «новое»
+      seenSave();
+    } catch (e) { /* попробуем позже */ }
+    seeding = false;
+  }
+  function markAllSeen() {
+    if (!S.newMarks.size) return;
+    const st = seenStore();
+    S.newMarks.forEach(k => st.keys.add(k));
+    S.shownNew = new Set(S.newMarks); // подсветка остаётся, пока страница открыта
+    S.newMarks.clear();
+    seenSave();
+    updateBadges();
+    colorMarks(true);
+  }
+  const isNewShort = short => [...S.newMarks].some(k => k.startsWith(`${short}|`));
+  function updateBadges() {
+    const n = S.newMarks.size, txt = n ? `+${n}` : '';
+    for (const host of document.querySelectorAll('.ediary-stats-nav:not(.ediary-calc-nav), #ediary-stats-inline')) {
+      let b = host.querySelector('.eds-badge');
+      if (!n) { if (b) b.remove(); continue; }
+      if (!b) {
+        b = document.createElement('span');
+        b.className = 'eds-badge';
+        b.style.cssText = 'display:inline-grid;place-items:center;min-width:22px;height:18px;padding:0 6px;margin-left:8px;border-radius:9px;background:#F14343;color:#fff;font-size:11px;font-weight:700;line-height:1;vertical-align:middle;';
+        (host.querySelector('h5, .MuiListItemText-primary') || host.querySelector('span:last-child') || host).appendChild(b);
+      }
+      b.textContent = txt;
+    }
+    if (fab) fab.dataset.badge = txt;
   }
 
   // ---------- 3. Подсчёт ----------
@@ -574,6 +716,42 @@
   .vpn-x svg { width: 16px; height: 16px; }
   .vpn-pop p { margin: 10px 0 14px; font-size: 13px; color: var(--text2); }
   .vpn-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .cd { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px; font-size: 14px; font-weight: 500; }
+  .cd:empty { display: none; }
+  .cdbar { flex: 0 1 180px; height: 8px; border-radius: 4px; background: rgba(255,255,255,.55); overflow: hidden; position: relative; }
+  .root.dark .cdbar { background: rgba(255,255,255,.12); }
+  .cdbar b { display: block; height: 100%; border-radius: 4px; background: linear-gradient(90deg, #6FE3C8, #4982DD, #C59BFF); }
+  .fx .cdbar b { background-size: 200% 100%; animation: cdmove 4s linear infinite; }
+  @keyframes cdmove { to { background-position: -200% 0; } }
+
+  .cgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+  .cs { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper); cursor: pointer; text-align: left; }
+  .cs span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .cs:hover { background: var(--cyan); }
+  .cs.on { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary) inset; }
+  .crow { margin-top: 14px; } .crow .lbl { display: block; font-size: 12px; color: var(--text2); margin-bottom: 6px; }
+  .cres { display: flex; align-items: center; gap: 16px; margin-top: 16px; padding: 14px; border-radius: 14px; background: var(--page); flex-wrap: wrap; }
+  .cres > div:not(.arrow) { display: flex; flex-direction: column; gap: 2px; min-width: 130px; }
+  .cres .lbl { font-size: 12px; color: var(--text2); }
+  .cres .big { font: 500 30px/1.15 'Unbounded Variable', Unbounded, sans-serif; font-variant-numeric: tabular-nums; }
+  .cres .arrow { font-size: 22px; color: var(--text2); }
+  .ckeys { display: grid; grid-template-columns: repeat(10, 1fr); gap: 6px; }
+  .ck { height: 42px; border-radius: 10px; border: 0; cursor: pointer; font-weight: 700; font-size: 16px; color: var(--text);
+    background: hsla(var(--h), 85%, 50%, .28); transition: transform .12s; }
+  .ck:hover { background: hsla(var(--h), 85%, 50%, .42); } .ck:active { transform: scale(.92); }
+  .cadd-pill { border: 0; cursor: pointer; gap: 2px; } .cadd-pill small { opacity: .6; margin-left: 3px; }
+  .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; }
+  .ctable { overflow-x: auto; }
+  .ctable table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .ctable th, .ctable td { padding: 9px 8px; border-top: 1px solid var(--head-soft); text-align: center; white-space: nowrap; }
+  .ctable thead th { border-top: 0; font-size: 12px; font-weight: 500; color: var(--text2); }
+  .ctable tbody th { text-align: left; display: flex; align-items: center; gap: 8px; } .ctable tbody th small { color: var(--text2); font-weight: 400; }
+  .ctable td b { font-size: 16px; }
+  @media (max-width: 600px) { .ckeys { grid-template-columns: repeat(5, 1fr); } .cres .big { font-size: 24px; } }
+
+  .row.fresh { background: linear-gradient(90deg, rgba(241,67,67,.10), transparent); border-radius: 8px; }
+  .newtag { display: inline-block; padding: 1px 7px; margin-left: 6px; border-radius: 6px; background: #F14343; color: #fff; font-size: 11px; font-weight: 600; vertical-align: middle; }
+  .fab[data-badge]:not([data-badge=""])::after { content: attr(data-badge); position: absolute; top: -6px; right: -6px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #F14343; color: #fff; font: 700 12px/22px Inter, sans-serif; text-align: center; }
   .btn { display: inline-flex; align-items: center; height: 38px; padding: 0 18px; border-radius: 8px; border: 0; background: var(--primary); color: #fff; font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap; }
   .btn.ghost { background: var(--paper); color: var(--text); border: 1px solid var(--line); }
   .btn:disabled { opacity: .5; cursor: default; }
@@ -599,6 +777,7 @@
     .section { padding: 12px; border-radius: 16px; }
     .tab { padding: 0 16px; }
     .view { padding: 0 10px; font-size: 13px; }
+    .views { display: grid; grid-template-columns: 1fr 1fr; }
     .page.emb { padding: 12px 16px 0; }
     .seg button { padding: 0 10px; font-size: 13px; }
     .subjects { grid-template-columns: 1fr; }
@@ -778,29 +957,40 @@
     for (const c of row.children) { if (p === pos) return c; p += c.colSpan || 1; if (p > pos) return null; }
     return null;
   }
-  function colorMarks() {
-    const on = SET.marks !== 'off';
-    if (!on) {
-      document.querySelectorAll('[data-eds-mark]').forEach(el => { el.style.backgroundColor = ''; el.classList.remove('eds-ten'); delete el.dataset.edsMark; });
-      return;
-    }
+  const blocksOf = td => { const b = [...td.children].filter(el => el.tagName !== 'HR' && el.getAttribute('role') !== 'separator'); return b.length ? b : [td]; };
+  function paintCell(el, txt, isNew) {
+    const key = `${txt}|${SET.fx !== 'off' ? 'fx' : ''}|${SET.marks}|${isNew ? 'new' : ''}`;
+    if (el.dataset.edsMark === key) return;
+    el.dataset.edsMark = key;
+    el.style.backgroundColor = SET.marks !== 'off' ? markColor(txt) : ''; // пусто — вернётся цвет сайта
+    el.classList.toggle('eds-ten', SET.marks !== 'off' && SET.fx !== 'off' && txt === '10');
+    el.classList.toggle('eds-new', !!isNew);
+  }
+  function colorMarks(force) {
+    if (force) document.querySelectorAll('[data-eds-mark]').forEach(el => { delete el.dataset.edsMark; });
     for (const th of document.querySelectorAll('thead th')) {
-      if (th.textContent.trim() !== 'Отметка') continue;
+      const head = th.textContent.trim();
       const table = th.closest('table');
-      const pos = colPos(th.parentElement, th);
-      if (!table || pos < 0) continue;
-      for (const body of table.tBodies) for (const tr of body.rows) {
-        const td = cellAt(tr, pos);
-        if (!td) continue;
-        const blocks = [...td.children].filter(el => el.tagName !== 'HR' && el.getAttribute('role') !== 'separator');
-        for (const el of blocks.length ? blocks : [td]) {
-          const txt = el.textContent.trim();
-          const key = txt + (SET.fx !== 'off' ? '|fx' : '');
-          if (el.dataset.edsMark === key) continue;
-          el.dataset.edsMark = key;
-          el.style.backgroundColor = markColor(txt); // пусто — вернётся цвет сайта
-          el.classList.toggle('eds-ten', SET.fx !== 'off' && txt === '10');
+      if (!table) continue;
+      if (head === 'Отметка') { // таблица дня: «Четверг 10.12.2026» → день, колонка «Предмет» → предмет
+        const pos = colPos(th.parentElement, th);
+        const dm = /(\d{2})\.(\d{2})\.(\d{4})/.exec(table.tHead ? table.tHead.textContent : '');
+        const dk = dm ? `${dm[3]}-${dm[2]}-${dm[1]}` : '';
+        const subjTh = [...table.querySelectorAll('thead th')].find(x => x.textContent.trim() === 'Предмет');
+        const spos = subjTh ? colPos(subjTh.parentElement, subjTh) : -1;
+        for (const body of table.tBodies) for (const tr of body.rows) {
+          const td = cellAt(tr, pos);
+          if (!td) continue;
+          const sb = spos >= 0 && cellAt(tr, spos) ? blocksOf(cellAt(tr, spos)) : [];
+          blocksOf(td).forEach((el, i) => {
+            const txt = el.textContent.trim();
+            const subj = sb[i] ? sb[i].textContent.trim().replace(/^\d+\.\s*/, '') : '';
+            paintCell(el, txt, !!(dk && subj && txt && S.newMarks.size && isNewShort(`${dk}|${subj}|${txt}`)));
+          });
         }
+      } else if (head === 'Предмет' && [...th.parentElement.children].some(x => /четверт|полугод|^год/i.test(x.textContent.trim()))) {
+        // «Итоговые отметки»: Предмет | I четверть | … | Год
+        for (const body of table.tBodies) for (const tr of body.rows) [...tr.cells].slice(1).forEach(td => paintCell(td, td.textContent.trim(), false));
       }
     }
   }
@@ -823,30 +1013,39 @@
     (label.parentElement || label).insertAdjacentElement('afterend', btn);
   }
 
-  // Пункт «Статистика» в боковом меню (на сайте два меню — обычное и мобильное, добавляем в оба)
+  // Пункты «Дневник++» и «Калькулятор отметок» в боковом меню (на сайте два меню — обычное и мобильное, добавляем в оба)
+  const NAV_ITEMS = [
+    { cls: 'ediary-main-nav', title: 'Дневник++', view: 'stats',
+      icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>' },
+    { cls: 'ediary-calc-nav', title: 'Калькулятор отметок', view: 'calc',
+      icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M8.5 6.5h7M8.5 11h.01M12 11h.01M15.5 11h.01M8.5 14.5h.01M12 14.5h.01M15.5 14.5v3.5M8.5 18h.01M12 18h.01"/></svg>' },
+  ];
   function placeSidebar() {
     for (const ul of new Set([...document.querySelectorAll('nav a.MuiListItemButton-root')].map(a => a.closest('ul')).filter(Boolean))) {
-      if (ul.querySelector(':scope > .ediary-stats-nav')) continue;
-      const lis = ul.querySelectorAll(':scope > li');
-      const li = lis[lis.length - 1];
-      if (!li || !li.querySelector('a')) continue;
-      const item = li.cloneNode(true);
-      item.classList.add('ediary-stats-nav');
-      item.removeAttribute('data-testid');
-      item.removeAttribute('id');
-      const a = item.querySelector('a');
-      a.removeAttribute('href');
-      a.removeAttribute('aria-current');
-      a.removeAttribute('data-discover');
-      a.classList.remove('active', 'Mui-selected');
-      a.setAttribute('role', 'button');
-      a.style.cursor = 'pointer';
-      const title = item.querySelector('h5, .MuiListItemText-primary');
-      if (title) title.textContent = 'Дневник++';
-      const icon = item.querySelector('.MuiListItemIcon-root');
-      if (icon) icon.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>';
-      a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); open(); });
-      ul.appendChild(item);
+      for (const it of NAV_ITEMS) {
+        if (ul.querySelector(`:scope > .${it.cls}`)) continue;
+        const lis = [...ul.querySelectorAll(':scope > li:not(.ediary-stats-nav)')];
+        const li = lis[lis.length - 1];
+        if (!li || !li.querySelector('a')) continue;
+        const item = li.cloneNode(true);
+        item.classList.add('ediary-stats-nav', it.cls);
+        item.removeAttribute('data-testid');
+        item.removeAttribute('id');
+        const a = item.querySelector('a');
+        a.removeAttribute('href');
+        a.removeAttribute('aria-current');
+        a.removeAttribute('data-discover');
+        a.classList.remove('active', 'Mui-selected');
+        a.setAttribute('role', 'button');
+        a.style.cursor = 'pointer';
+        const title = item.querySelector('h5, .MuiListItemText-primary');
+        if (title) title.textContent = it.title;
+        const icon = item.querySelector('.MuiListItemIcon-root');
+        if (icon) icon.innerHTML = it.icon;
+        a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); open(it.view); });
+        ul.appendChild(item);
+        updateBadges();
+      }
     }
     syncNav();
   }
@@ -860,7 +1059,7 @@
         a.classList.remove('active');
         if (!V.activeNav.includes(a)) V.activeNav.push(a);
       });
-      ours.forEach(a => a.classList.add('active'));
+      ours.forEach(a => a.classList.toggle('active', a.parentElement.classList.contains(S.view === 'calc' ? 'ediary-calc-nav' : 'ediary-main-nav')));
     } else {
       ours.forEach(a => a.classList.remove('active'));
       V.activeNav.forEach(a => a.isConnected && a.classList.add('active'));
@@ -890,7 +1089,8 @@
     }
   }
 
-  async function open() {
+  async function open(view) {
+    if (typeof view === 'string') S.view = view; // из меню: 'stats' или 'calc'
     embedExit();
     if (!pageHost) mount();
     if (!V.open) {
@@ -907,10 +1107,11 @@
         document.documentElement.style.overflow = 'hidden';
       }
       V.open = true;
-      syncNav();
       updateFab();
     }
+    syncNav();
     show();
+    setTimeout(markAllSeen, 1500); // открыли Дневник++ — новые отметки считаются просмотренными
   }
 
   // Показать текущую вкладку: статистика / домашние задания / настройки
@@ -927,7 +1128,12 @@
       setPage(shell('<div class="center">Дневник ещё загружается.<br>Подождите пару секунд и нажмите снова. Если не помогает — обновите страницу.</div>'));
       return;
     }
+    getActs().then(updateCountdown).catch(() => {});
     if (view === 'hw') return loadHw();
+    if (view === 'calc') {
+      if (S.data && S.dataBase === S.base) return renderCalc();
+      return S.loading ? statsLoading() : refresh();
+    }
     if (S.data && S.dataBase === S.base) return render();
     if (S.loading) return statsLoading();
     refresh();
@@ -971,7 +1177,7 @@
     const forBase = S.base;
     const p = load((d, t) => {
       S.prog = Math.round(d / t * 100);
-      const b = S.view === 'stats' && page.querySelector('.progress i');
+      const b = (S.view === 'stats' || S.view === 'calc') && page.querySelector('.progress i');
       if (b) b.style.width = `${S.prog}%`;
     })
       .then(d => {
@@ -981,11 +1187,12 @@
         S.data = d; S.dataBase = forBase;
         if (S.quarter === 'auto') S.quarter = currentQuarter(d.quarters);
         if (V.open && S.view === 'stats') render();
+        if (V.open && S.view === 'calc') renderCalc();
       })
       .catch(e => {
         if (S.loading !== p) return;
         S.loading = null;
-        if (V.open && S.view === 'stats') setPage(shell(errMsg(e)));
+        if (V.open && (S.view === 'stats' || S.view === 'calc')) setPage(shell(errMsg(e)));
         checkVpn(true);
       });
     S.loading = p;
@@ -1034,10 +1241,15 @@
     const act = t.dataset.act;
     if (act === 'close') close();
     else if (act === 'refresh') {
-      if (S.view === 'hw') { S.cache = null; loadHw(); }
-      else if (!S.loading) { S.data = null; S.cache = null; refresh(); }
+      if (S.view === 'hw') { S.cache = null; weeksStoreClear(); loadHw(); }
+      else if (!S.loading) { S.data = null; S.cache = null; weeksStoreClear(); refresh(); }
     }
-    else if (act === 'view') { S.view = t.dataset.v; show(); }
+    else if (act === 'view') { S.view = t.dataset.v; syncNav(); show(); }
+    else if (act === 'cq') { S.calc.q = t.dataset.q; S.calc.subj = null; S.calc.add = []; renderCalc(); }
+    else if (act === 'csub') { S.calc.subj = t.dataset.s; S.calc.add = []; renderCalc(); }
+    else if (act === 'cadd') { if (S.calc.add.length < 30) S.calc.add.push(Number(t.dataset.v)); renderCalc(); }
+    else if (act === 'cdel') { S.calc.add.splice(Number(t.dataset.i), 1); renderCalc(); }
+    else if (act === 'creset') { S.calc.add = []; renderCalc(); }
     else if (act === 'q') { S.quarter = t.dataset.q; render(); }
     else if (act === 'sort') { S.sort = S.sort === 'name' ? 'avg' : 'name'; render(); }
     else if (act === 'confetti') confetti();
@@ -1055,20 +1267,20 @@
       saveSettings();
       applyTheme();
       placeLogo();
-      colorMarks();
+      colorMarks(true);
       if (t.dataset.k === 'vpn' && t.dataset.v === 'on') { vpnSave({ until: 0 }); checkVpn(true); }
       renderSettings();
     }
   }
 
-  const VIEWS = [['stats', 'Статистика'], ['hw', 'Домашние задания'], ['settings', 'Настройки']];
-  const TITLES = { stats: 'Статистика успеваемости', hw: 'Домашние задания', settings: 'Настройки' };
+  const VIEWS = [['stats', 'Статистика'], ['hw', 'Домашние задания'], ['calc', 'Калькулятор'], ['settings', 'Настройки']];
+  const TITLES = { stats: 'Статистика успеваемости', hw: 'Домашние задания', calc: 'Калькулятор отметок', settings: 'Настройки' };
 
   function shell(body) {
     const views = VIEWS.map(([v, t]) => `<button class="view ${S.view === v ? 'on' : ''} ${v === 'settings' && S.upd.state === 'new' ? 'dot' : ''}" data-act="view" data-v="${v}">${t}</button>`).join('');
     return `<div class="banner"><div class="aurora"><i></i><i></i><i></i></div><h1>${TITLES[S.view]}</h1>${V.who ? `<div class="who">${esc(V.who)}</div>` : ''}
       <div class="acts">${S.view !== 'settings' ? `<button class="sq" data-act="refresh" aria-label="Обновить" title="Обновить">${ICON_R}</button>` : ''}
-      <button class="sq" data-act="close" aria-label="Закрыть" title="Закрыть">${ICON_X}</button></div></div>
+      <button class="sq" data-act="close" aria-label="Закрыть" title="Закрыть">${ICON_X}</button></div><div class="cd">${countdownHtml()}</div></div>
       <div class="views">${views}</div>${body}`;
   }
 
@@ -1345,6 +1557,90 @@
     requestAnimationFrame(frame);
   }
 
+  // ---- Отсчёт до каникул ----
+  const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many; };
+  function countdownHtml() {
+    const acts = S.actsV;
+    if (!acts || !acts.length) return '';
+    const now = Date.now(), sod = new Date(); sod.setHours(0, 0, 0, 0);
+    const days = ts => Math.max(0, Math.ceil((ts - sod.getTime()) / 864e5));
+    const hol = acts.filter(a => a.type === 'HOLIDAYS' && a.title !== 'ADDITIONAL_HOLIDAYS').sort((a, b) => a.start_date - b.start_date);
+    const qs = acts.filter(a => a.type === 'QUARTER').sort((a, b) => a.start_date - b.start_date);
+    const inHol = hol.find(h => h.start_date <= now && now < h.end_date + 864e5);
+    const m = new Date().getMonth();
+    const emo = m === 11 || m === 0 || m === 1 ? '🎄' : m >= 8 && m <= 10 ? '🍂' : m >= 2 && m <= 4 ? '🌷' : '☀️';
+    if (inHol) {
+      const back = qs.find(q => q.start_date > now);
+      const n = back ? days(back.start_date) : 0;
+      return `<span>🎉 Каникулы!${n ? ` До учёбы ${n} ${plural(n, 'день', 'дня', 'дней')}` : ''}</span>`;
+    }
+    const next = hol.find(h => h.start_date > now) || null;
+    const q = qs.find(x => x.start_date <= now && now <= x.end_date + 864e5);
+    if (!next && !q) return '';
+    const target = next ? next.start_date : q.end_date + 864e5;
+    const n = days(target);
+    const pct = q ? Math.min(100, Math.max(0, (now - q.start_date) / (q.end_date + 864e5 - q.start_date) * 100)) : 0;
+    return `<span>${emo} До ${next ? 'каникул' : 'конца четверти'} ${n} ${plural(n, 'день', 'дня', 'дней')}</span>${q ? `<i class="cdbar" title="${Math.round(pct)}% четверти позади"><b style="width:${pct.toFixed(1)}%"></b></i>` : ''}`;
+  }
+  function updateCountdown() {
+    const el = page && page.querySelector('.banner .cd');
+    if (el) el.innerHTML = countdownHtml();
+  }
+
+  // ---- Калькулятор отметок ----
+  S.calc = { q: null, subj: null, add: [] };
+  const roundMark = avg => Math.floor(avg + 0.5); // 8,5 → 9 (как в школе)
+  function needFor(sum, cnt, target, mark) {
+    const thr = target - 0.5;
+    if (cnt && sum / cnt >= thr) return 0;
+    if (mark <= thr) return null; // такой отметкой не дотянуть
+    return Math.max(1, Math.ceil((cnt * thr - sum) / (mark - thr)));
+  }
+  function renderCalc() {
+    const d = S.data, c = S.calc;
+    if (!c.q || !d.quarters.some(q => q.uuid === c.q)) c.q = currentQuarter(d.quarters) === 'all' ? (d.quarters[0] || {}).uuid : currentQuarter(d.quarters);
+    const st = compute(d, c.q);
+    const qtabs = d.quarters.filter(q => q.start_date <= Date.now())
+      .map(q => `<button class="tab ${c.q === q.uuid ? 'on' : ''}" data-act="cq" data-q="${esc(q.uuid)}">${esc(qName(q.title))}</button>`).join('');
+    const subs = st.subjects.filter(s => s.cnt).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    const chips = subs.map(s => `<button class="cs ${c.subj === s.id ? 'on' : ''}" data-act="csub" data-s="${esc(s.id)}"><span>${esc(s.name)}</span><b class="pill p-${tone(s.avg)}">${fmt(s.avg)}</b></button>`).join('');
+    let body = `<div class="tabs">${qtabs}</div>
+      <div class="section"><div class="shead">Выберите предмет</div>${subs.length ? `<div class="cgrid">${chips}</div>` : '<div class="muted">В этой четверти отметок пока нет.</div>'}</div>`;
+    const s = subs.find(x => x.id === c.subj);
+    if (s) {
+      const sum0 = s.sum, cnt0 = s.cnt, avg0 = s.avg, r0 = roundMark(avg0);
+      const sum = sum0 + c.add.reduce((a, b) => a + b, 0), cnt = cnt0 + c.add.length, avg = sum / cnt, r = roundMark(avg);
+      const delta = r - r0;
+      const cur = s.vals.map(v => `<span class="pill p-${tone(v)}">${v}</span>`).join('');
+      const added = c.add.map((v, i) => `<button class="pill p-${tone(v)} cadd-pill" data-act="cdel" data-i="${i}" title="Убрать">${v}<small>×</small></button>`).join('');
+      const keys = Array.from({ length: 10 }, (_, i) => 10 - i).map(v => `<button class="ck" data-act="cadd" data-v="${v}" style="--h:${hue(v)}">${v}</button>`).join('');
+      const targets = [];
+      for (let T = Math.min(10, r + 1); T <= 10 && targets.length < 4; T++) if (T > r) targets.push(T);
+      const rows = targets.map(T => {
+        const cells = [10, 9, 8, 7].map(m => { const n = needFor(sum, cnt, T, m); return `<td>${n === null ? '<span class="muted">—</span>' : `<b>${n}</b>×${m}`}</td>`; }).join('');
+        return `<tr><th><span class="pill p-${tone(T)}">${T}</span><small>от ${String(T - 0.5).replace('.', ',')}</small></th>${cells}</tr>`;
+      }).join('');
+      // ниже какой отметки нельзя опускаться, чтобы не потерять текущую
+      const keep = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].find(m => roundMark((sum + m) / (cnt + 1)) >= r);
+      body += `<div class="section"><div class="shead">${esc(s.name)}</div>
+        <div class="crow"><span class="lbl">Сейчас (${cnt0} отм.)</span><div class="marks">${cur}</div></div>
+        <div class="cres">
+          <div><span class="lbl">Средний сейчас</span><b class="big t-${tone(avg0)}">${fmt(avg0)}</b><span class="muted">в четверти: ${r0}</span></div>
+          <div class="arrow">→</div>
+          <div><span class="lbl">${c.add.length ? 'С новыми отметками' : 'Добавьте отметки ниже'}</span><b class="big t-${tone(avg)}">${fmt(avg)}</b><span class="${delta > 0 ? 't-a' : delta < 0 ? 't-e' : 'muted'}">в четверти: ${r}${delta > 0 ? ` ▲ +${delta}` : delta < 0 ? ` ▼ ${delta}` : ''}</span></div>
+        </div>
+        <div class="crow"><span class="lbl">Что если получу…</span><div class="ckeys">${keys}</div></div>
+        ${c.add.length ? `<div class="crow"><span class="lbl">Добавлено (нажмите, чтобы убрать)</span><div class="marks">${added}<button class="btn ghost sm" data-act="creset">Сбросить</button></div></div>` : ''}
+      </div>
+      <div class="section"><div class="shead">Как поднять отметку</div>
+        ${targets.length ? `<div class="ctable"><table><thead><tr><th>Цель</th><th>десятками</th><th>девятками</th><th>восьмёрками</th><th>семёрками</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <p class="note">Сколько отметок подряд нужно, чтобы средний дошёл до цели (школа округляет: 8,5 → 9). «—» — такой отметкой не дотянуть.${keep ? ` Чтобы не потерять ${r}, следующая отметка должна быть не ниже <b>${keep}</b>.` : ''}</p>`
+        : `<div class="muted" style="text-align:center;padding:12px">Уже 10 — выше некуда 🎉${keep ? ` Чтобы не потерять 10, следующая отметка — не ниже ${keep}.` : ''}</div>`}
+      </div>`;
+    }
+    setPage(shell(body));
+  }
+
   function render() {
     const d = S.data;
     const st = compute(d, S.quarter);
@@ -1366,7 +1662,11 @@
         <div class="subj-body"><div class="subj-meta">${meta.join('')}</div>${spark(s.series)}${last ? `<div class="marks">${last}</div>` : ''}</div></div>`;
     }).join('');
 
-    const recent = st.recent.map(m => `<div class="row"><span class="pill p-${markTone(m)}">${esc(m.mark)}</span><span class="grow">${esc(m.name)}</span><span class="muted">${dateStr(m.date)}</span></div>`).join('');
+    const freshSet = new Set([...S.newMarks, ...(S.shownNew || [])].map(k => k.split('|').slice(0, 3).join('|')));
+    const recent = st.recent.map(m => {
+      const isNew = freshSet.has(`${dayKey(m.date)}|${m.title}|${m.mark}`);
+      return `<div class="row ${isNew ? 'fresh' : ''}"><span class="pill p-${markTone(m)}">${esc(m.mark)}</span><span class="grow">${esc(m.name)}${isNew ? ' <span class="newtag">новая</span>' : ''}</span><span class="muted">${dateStr(m.date)}</span></div>`;
+    }).join('');
     const high = st.count ? Math.round((st.dist[9] + st.dist[10]) / st.count * 100) : 0;
 
     const body = !st.subjects.length
@@ -1399,6 +1699,7 @@
     const fresh = S.fxKey !== fxKey;
     S.fxKey = fxKey;
     setPage(shell(body));
+    if (S.newMarks.size) setTimeout(markAllSeen, 1500); // показали — значит просмотрены
     page.classList.toggle('fx-in', fresh && fxOn());
     if (fresh && fxOn()) {
       countUp();
@@ -1428,6 +1729,7 @@
     placeLogo();
     placeHwTab();
     colorMarks();
+    seedSeen();
     if (EM.open) {
       if (!EM.btn.isConnected || !EM.row.isConnected) embedExit(); // сайт перерисовал страницу
       else embedHide(); // новые элементы под кнопками — тоже прячем
