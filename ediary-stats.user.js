@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.10.0
+// @version      1.10.1
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,7 +17,7 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.10.0';
+  const VERSION = '1.10.1';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
@@ -629,7 +629,7 @@
     if (fabHost || !document.body) return;
     const f = makeHost('ediary-stats');
     fabHost = f.host;
-    f.root.innerHTML = `<button class="fab wait" aria-label="Статистика">${ICON_CHART}</button>`;
+    f.root.innerHTML = `<button class="fab wait" aria-label="Дневник++" title="Дневник++">${ICON_CHART}</button>`;
     fab = f.root.querySelector('.fab');
     fab.addEventListener('click', open);
     document.body.appendChild(fabHost);
@@ -815,7 +815,7 @@
     const btn = document.createElement('button');
     btn.id = 'ediary-stats-inline';
     btn.type = 'button';
-    btn.innerHTML = `<span style="display:inline-flex;width:16px;height:16px">${ICON_CHART}</span><span>Статистика</span>`;
+    btn.innerHTML = `<span style="display:inline-flex;width:16px;height:16px">${ICON_CHART}</span><span>Дневник++</span>`;
     btn.style.cssText = 'display:flex;align-items:center;gap:8px;margin:12px auto 0;height:36px;padding:0 22px;border-radius:8px;border:0;'
       + 'background:var(--eds-primary,#4982DD);color:#fff;font-family:inherit;font-size:14px;font-weight:500;line-height:1;'
       + 'cursor:pointer;-webkit-tap-highlight-color:transparent;';
@@ -842,7 +842,7 @@
       a.setAttribute('role', 'button');
       a.style.cursor = 'pointer';
       const title = item.querySelector('h5, .MuiListItemText-primary');
-      if (title) title.textContent = 'Статистика';
+      if (title) title.textContent = 'Дневник++';
       const icon = item.querySelector('.MuiListItemIcon-root');
       if (icon) icon.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>';
       a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); open(); });
@@ -1134,7 +1134,7 @@
           ${seg('vpn', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       </div>
       <div class="section"><div class="shead">Обновления</div>${updateRow()}</div>
-      <p class="note">Статистика дневника ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
+      <p class="note">Дневник++ ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
   }
 
   function spark(series) {

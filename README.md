@@ -1,4 +1,4 @@
-# Статистика дневника — e-diary stats userscript
+# Дневник++ (Статистика дневника) — e-diary userscript
 
 Adds a statistics page to **diary.e-schools.by** (Belarus "Электронная школа"):
 averages per subject, mark distribution, trends, absences, quarter marks and
@@ -7,7 +7,7 @@ averages per subject, mark distribution, trends, absences, quarter marks and
 is involved and no password is entered: the script reuses the site's own login.
 
 - Script: `ediary-stats.user.js` (single file, no dependencies)
-- Current version: **1.10.0** (1.5.0: homework tab, settings, dark theme · 1.5.1: dark theme = black + gray, no blue · 1.5.2: custom logo "Электронный Недодневник" · 1.6.0: "Домашние задания" button on the diary page, logo fixed for the real site · 1.6.1: gray logo in dark theme (`LOGO_DARK`), logo 52px · 1.6.2: dark theme: yellow highlights and light-blue borders → gray · 1.7.0: colored mark cells, green 10 → scarlet 1 · 1.8.0: visual effects — aurora banner, count-up, subject radar, day heatmap, confetti, shine on 10s · 1.9.0: "Проверить обновления" in settings · 1.10.0: VPN warning popup)
+- Current version: **1.10.1** (1.5.0: homework tab, settings, dark theme · 1.5.1: dark theme = black + gray, no blue · 1.5.2: custom logo "Электронный Недодневник" · 1.6.0: "Домашние задания" button on the diary page, logo fixed for the real site · 1.6.1: gray logo in dark theme (`LOGO_DARK`), logo 52px · 1.6.2: dark theme: yellow highlights and light-blue borders → gray · 1.7.0: colored mark cells, green 10 → scarlet 1 · 1.8.0: visual effects — aurora banner, count-up, subject radar, day heatmap, confetti, shine on 10s · 1.9.0: "Проверить обновления" in settings · 1.10.0: VPN warning popup · 1.10.1: entry buttons renamed «Дневник++»; `@name` kept so managers keep updating the same script)
 - Built: Dec 2026
 
 ---
