@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.12.1
+// @version      1.13.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,14 +17,14 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.12.1';
+  const VERSION = '1.13.0';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
   // theme: light | dark | auto | p:<id> (тема автора из themes.json) | m:<id> (своя тема)
   // logo: custom | site; marks/fx/vpn/tilt: on | off; season: auto | snow | leaves | petals | fireflies | off
-  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on', vpn: 'on', season: 'auto', tilt: 'on' };
+  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on', vpn: 'on', season: 'auto', tilt: 'on', title: '' }; // title: свой заголовок сайта ('' — как на сайте)
   try { Object.assign(SET, JSON.parse(localStorage.getItem(SET_KEY) || '{}')); } catch (e) { /* нет хранилища — значения по умолчанию */ }
   function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(SET)); } catch (e) { /* не сохранится, но работает */ } }
   const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
@@ -65,7 +65,7 @@
     return {
       id: /^[a-z0-9_-]{1,32}$/.test(tid) ? tid : 't' + Date.now().toString(36),
       name: String(t.name || 'Без названия').slice(0, 30), base, colors: c,
-      effect: T_EFFECTS.includes(t.effect) ? t.effect : '', font, bgImage, glass: !!t.glass,
+      effect: T_EFFECTS.includes(t.effect) ? t.effect : '', font, bgImage, glass: !!t.glass, titleFont: !!t.titleFont,
     };
   }
   const presets = () => (lsGet(PRESETS_KEY, {}).list || []).map(t => normTheme(t)).filter(Boolean);
@@ -202,7 +202,8 @@
         const name = st[i];
         if (name === 'font-family') { // шрифт темы — только вместо основного шрифта сайта (Inter); заголовки и значки не трогаем
           const v = st.getPropertyValue(name);
-          if (RC.font && /\bInter\b/i.test(v) && !/Unbounded/i.test(v) && !v.includes(RC.font)) saved.push([name, v, st.getPropertyPriority(name), `'${RC.font}', ${v}`]);
+          // заголовки (Unbounded) — только если в теме включено «Шрифт и для заголовков»
+          if (RC.font && !v.includes(RC.font) && (/Unbounded/i.test(v) ? RC.titleFont : /\bInter\b/i.test(v))) saved.push([name, v, st.getPropertyPriority(name), `'${RC.font}', ${v}`]);
           continue;
         }
         const role = colorRole(name);
@@ -254,7 +255,7 @@
       '--line': toCss(mixC(solid, c('text'), .14)), '--link': toCss(c('link')), '--on': toCss(c('onAccent')),
       '--fab-shadow': toCss([acc[0], acc[1], acc[2], .4]),
     };
-    if (T.font) { v['--font'] = `'${T.font}', 'Inter Variable', Inter, sans-serif`; }
+    if (T.font) { v['--font'] = `'${T.font}', 'Inter Variable', Inter, sans-serif`; if (T.titleFont) v['--fonth'] = v['--font']; }
     if (T.bgImage) v['--img'] = cssImg(T.bgImage);
     return Object.entries(v).map(([k, x]) => `${k}:${x}`).join(';');
   }
@@ -293,7 +294,7 @@
     const key = T ? 'c' + JSON.stringify(T) : dark ? 'dark' : '';
     if (key !== RC.key) {
       if (RC.on) restoreAll();
-      RC.key = key; RC.on = !!key; RC.fn = T ? themeFn(T) : darkColor; RC.font = T && T.font ? T.font : '';
+      RC.key = key; RC.on = !!key; RC.fn = T ? themeFn(T) : darkColor; RC.font = T && T.font ? T.font : ''; RC.titleFont = !!(T && T.titleFont);
     }
     TH.key = key;
     if (RC.on) recolorAll(); // уже перекрашенные правила пропускаются, так что это дёшево
@@ -794,6 +795,7 @@
   .ted select { height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--text); padding: 0 8px; font: inherit; }
   .tsub { font-size: 12px; color: var(--text2); margin: 14px 4px 0; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
   .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2147483647; background: var(--text); color: var(--paper); padding: 10px 16px; border-radius: 12px; font-size: 13px; font-weight: 500; box-shadow: 0 8px 24px rgba(0,0,0,.25); animation: vpnin .3s cubic-bezier(.2,.9,.3,1.3) both; max-width: calc(100vw - 32px); }
+  .tin { flex: 0 1 260px; min-width: 0; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--text); padding: 0 10px; font: inherit; }
   .cgrid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0 18px; }
   .seg { flex-wrap: wrap; }
 
@@ -1067,6 +1069,24 @@
       }
       for (const x of [icon, mark]) if (x && x.style.display !== (custom ? 'none' : '')) x.style.display = custom ? 'none' : '';
     }
+  }
+
+  // ---- Свой заголовок сайта: «Электронный дневник» в шапке и в названии вкладки ----
+  const SITE_TITLE = 'Электронный дневник';
+  let origDocTitle = null;
+  function placeTitle() {
+    const want = (SET.title || '').trim();
+    for (const el of document.querySelectorAll('header *, .MuiAppBar-root *, h1, h2, h3, h4, h5, h6, .MuiTypography-root, [data-eds-title]')) {
+      if (el.childElementCount || el.closest('.eds-logo')) continue;
+      const orig = el.dataset.edsTitle;
+      if (orig == null && el.textContent.trim() !== SITE_TITLE) continue;
+      if (orig == null) el.dataset.edsTitle = el.textContent;
+      const txt = want || el.dataset.edsTitle;
+      if (el.textContent !== txt) el.textContent = txt;
+    }
+    if (want) {
+      if (document.title !== want) { if (origDocTitle == null) origDocTitle = document.title; document.title = want; }
+    } else if (origDocTitle != null) { document.title = origDocTitle; origDocTitle = null; }
   }
 
   // ---------- Кнопка «Домашние задания» рядом с «Текущие уроки» / «Итоговые отметки» ----------
@@ -1492,7 +1512,7 @@
     }
     else if (act === 'hwday') { S.hw.day = t.dataset.day; renderHw(); }
     else if (act === 'hwweek') hwMoveWeek(Number(t.dataset.dir));
-    else if (/^t(heme|new|edit|base|glass|cancel|save|del|code|json|import)$/.test(act)) onThemeAct(act, t);
+    else if (/^t(heme|new|edit|base|glass|title|cancel|save|del|code|json|import)$/.test(act)) onThemeAct(act, t);
     else if (act === 'set') {
       SET[t.dataset.k] = t.dataset.v;
       saveSettings();
@@ -1592,6 +1612,7 @@
       <div class="cgrid2">${pick('bg', 'Фон страницы')}${pick('paper', 'Карточки', 'Белые блоки сайта')}${pick('text', 'Текст')}${pick('accent', 'Акцент', 'Вместо синего: кнопки, меню')}
         ${pick('onAccent', 'Текст на акценте')}${pick('link', 'Ссылки и значки')}${pick('head', 'Заголовки', 'Шапки таблиц и дней')}${pick('today', 'Сегодня', 'Подсветка текущего дня')}</div>
       <label class="trow"><span>Прозрачность карточек<small>Чтобы было видно фон-картинку</small></span><input type="range" min="0" max="80" step="5" data-tk="alpha" value="${alphaOf(c.paper)}"></label>
+      <div class="trow"><span>Шрифт и для заголовков<small>Заголовок сайта, меню, заголовки страниц</small></span>${sw('ttitle', e.titleFont ? 'on' : 'off', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       <div class="trow"><span>Матовое стекло<small>Размытие под карточками</small></span>${sw('tglass', e.glass ? 'on' : 'off', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       <label class="trow"><span>Эффект</span><select data-tk="effect">${fxOpts.map(([v, t]) => `<option value="${v}" ${e.effect === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label class="trow"><span>Шрифт<small>Название с fonts.google.com, например Nunito</small></span><input type="text" data-tk="font" maxlength="40" placeholder="как на сайте" value="${esc(e.font || '')}"></label>
@@ -1616,6 +1637,8 @@
           ${cur ? `<button class="btn sm ghost" data-act="tedit">${cur === 'm' ? 'Изменить тему' : 'Изменить копию'}</button><button class="btn sm ghost" data-act="tcode">Скопировать код</button>` : ''}</div>`}
       </div>
       <div class="section"><div class="shead">Оформление</div>
+        <div class="set"><div class="grow">Заголовок сайта<span class="lbl">Вместо «Электронный дневник» вверху страницы и в названии вкладки (окна). Пусто — как на сайте</span></div>
+          <input class="tin" type="text" data-set="title" maxlength="40" placeholder="Электронный дневник" value="${esc(SET.title || '')}"></div>
         <div class="set"><div class="grow">Логотип<span class="lbl">«Электронный Недодневник» вместо логотипа сайта</span></div>
           ${seg('logo', [['custom', 'Свой'], ['site', 'Как на сайте']])}</div>
         <div class="set"><div class="grow">Цветные отметки<span class="lbl">Ячейка с отметкой в дневнике: 10 — зелёная, ниже — желтее, 1 — алая</span></div>
@@ -1662,6 +1685,7 @@
     if (t.font) o.font = t.font;
     if (t.bgImage) o.bgImage = t.bgImage;
     if (t.glass) o.glass = true;
+    if (t.titleFont) o.titleFont = true;
     return o;
   };
   const encodeTheme = t => { const o = plainTheme(t); delete o.id; return 'EDT1:' + btoa(unescape(encodeURIComponent(JSON.stringify(o)))); };
@@ -1717,7 +1741,9 @@
     }, 50);
   }
   function onPageInput(e) {
-    const el = e.target, k = el.dataset && el.dataset.tk;
+    const el = e.target;
+    if (el.dataset && el.dataset.set === 'title') { SET.title = el.value.slice(0, 40); saveSettings(); placeTitle(); return; }
+    const k = el.dataset && el.dataset.tk;
     if (!k || !TE.edit) return;
     const ed = TE.edit;
     if (k.startsWith('c.')) {
@@ -1735,6 +1761,7 @@
     else if (act === 'tnew') startEdit(theme() ? { ...theme(), name: 'Моя тема' } : normTheme({ base: isDark() ? 'dark' : 'light', name: 'Моя тема', colors: { ...BUILTIN[isDark() ? 'dark' : 'light'].colors } }), null);
     else if (act === 'tedit') { const c = theme(); if (c) startEdit(SET.theme[0] === 'm' ? c : { ...c, name: (c.name + ' (копия)').slice(0, 30) }, SET.theme[0] === 'm' ? SET.theme : null); }
     else if (act === 'tbase') { TE.edit.base = t.dataset.v; previewDraft(); renderSettings(); }
+    else if (act === 'ttitle') { TE.edit.titleFont = t.dataset.v === 'on'; previewDraft(); renderSettings(); }
     else if (act === 'tglass') { TE.edit.glass = t.dataset.v === 'on'; previewDraft(); renderSettings(); }
     else if (act === 'tcancel') { endEdit(); renderSettings(); }
     else if (act === 'tsave') {
@@ -2326,6 +2353,7 @@
     placeInline();
     placeSidebar();
     placeLogo();
+    placeTitle();
     placeHwTab();
     colorMarks();
     seedSeen();
