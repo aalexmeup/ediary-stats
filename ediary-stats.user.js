@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.9.0
+// @version      1.10.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,12 +17,12 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.9.0';
+  const VERSION = '1.10.0';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
-  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on' }; // theme: light | dark | auto; logo: custom | site; marks: on | off; fx: on | off
+  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on', vpn: 'on' }; // theme: light | dark | auto; logo: custom | site; marks/fx/vpn: on | off
   try { Object.assign(SET, JSON.parse(localStorage.getItem(SET_KEY) || '{}')); } catch (e) { /* нет хранилища — значения по умолчанию */ }
   function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(SET)); } catch (e) { /* не сохранится, но работает */ } }
 
@@ -563,6 +563,17 @@
   .hw .txt { margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .hw .txt a { color: var(--link); }
 
+  .vpn-pop { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2147483647;
+    width: min(440px, calc(100vw - 24px)); background: var(--paper); color: var(--text); border-radius: 18px; padding: 16px 18px;
+    box-shadow: 0 16px 48px rgba(0,0,0,.28), 0 0 0 1px var(--line); animation: vpnin .4s cubic-bezier(.2,.9,.3,1.3) both; }
+  @keyframes vpnin { from { opacity: 0; transform: translate(-50%, 24px) scale(.95); } }
+  .vpn-top { display: flex; gap: 12px; align-items: flex-start; }
+  .vpn-top > div { flex: 1; } .vpn-top b { font-weight: 600; }
+  .vpn-ico { font-size: 26px; line-height: 1; }
+  .vpn-x { border: 0; background: none; width: 30px; height: 30px; display: grid; place-items: center; cursor: pointer; color: var(--text2); margin: -6px -8px 0 0; }
+  .vpn-x svg { width: 16px; height: 16px; }
+  .vpn-pop p { margin: 10px 0 14px; font-size: 13px; color: var(--text2); }
+  .vpn-btns { display: flex; gap: 8px; flex-wrap: wrap; }
   .btn { display: inline-flex; align-items: center; height: 38px; padding: 0 18px; border-radius: 8px; border: 0; background: var(--primary); color: #fff; font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap; }
   .btn.ghost { background: var(--paper); color: var(--text); border: 1px solid var(--line); }
   .btn:disabled { opacity: .5; cursor: default; }
@@ -975,6 +986,7 @@
         if (S.loading !== p) return;
         S.loading = null;
         if (V.open && S.view === 'stats') setPage(shell(errMsg(e)));
+        checkVpn(true);
       });
     S.loading = p;
   }
@@ -999,6 +1011,7 @@
       if (hw.week) await weekDays(hw.week);
     } catch (e) {
       if (hwVisible()) hwOut(errMsg(e));
+      checkVpn(true);
       return;
     }
     if (hwVisible() && S.hw === hw) renderHw();
@@ -1043,6 +1056,7 @@
       applyTheme();
       placeLogo();
       colorMarks();
+      if (t.dataset.k === 'vpn' && t.dataset.v === 'on') { vpnSave({ until: 0 }); checkVpn(true); }
       renderSettings();
     }
   }
@@ -1116,6 +1130,8 @@
           ${seg('marks', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
         <div class="set"><div class="grow">Эффекты<span class="lbl">Анимации, паутина и карта отметок появляются с анимацией, конфетти, блеск на десятках</span></div>
           ${seg('fx', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
+        <div class="set"><div class="grow">Предупреждать о VPN<span class="lbl">Окошко, если интернет идёт не из Беларуси (проверка через geojs.io)</span></div>
+          ${seg('vpn', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       </div>
       <div class="section"><div class="shead">Обновления</div>${updateRow()}</div>
       <p class="note">Статистика дневника ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
@@ -1140,6 +1156,52 @@
       const v = i + 1;
       return `<div class="bar"><em class="t-${tone(v)}">${c || ''}</em><i class="bg-${tone(v)}" style="--i:${i};height:${(c / max) * 100}%;max-height:calc(100% - 40px);opacity:${c ? 1 : .18}"></i><small>${v}</small></div>`;
     }).join('')}</div>`;
+  }
+
+  // ---- Предупреждение о VPN ----
+  // Сайт пускает только из Беларуси. Спрашиваем у geojs.io (запасной — country.is), из какой страны идёт интернет;
+  // если не BY — показываем окошко. Результат помним 30 минут, «Понятно» прячет окошко до завтра.
+  // Скрипт не может сам выключить VPN или пустить сайт мимо него: это делается в приложении VPN (исключения / split tunneling).
+  const VPN_KEY = 'ediary-stats-vpn';
+  const vpnStore = () => { try { return JSON.parse(localStorage.getItem(VPN_KEY) || '{}') || {}; } catch (e) { return {}; } };
+  const vpnSave = o => { try { localStorage.setItem(VPN_KEY, JSON.stringify({ ...vpnStore(), ...o })); } catch (e) { /* ок */ } };
+  async function myCountry() {
+    const c = vpnStore();
+    if (c.country && Date.now() - c.at < 30 * 60e3) return c.country;
+    for (const [url, key] of [['https://get.geojs.io/v1/ip/country.json', 'country'], ['https://api.country.is/', 'country']]) {
+      try {
+        const r = await fetch(url, { cache: 'no-store', credentials: 'omit' });
+        if (!r.ok) continue;
+        const code = String((await r.json())[key] || '').toUpperCase();
+        if (/^[A-Z]{2}$/.test(code)) { vpnSave({ country: code, at: Date.now() }); return code; }
+      } catch (e) { /* следующий сервис */ }
+    }
+    return null;
+  }
+  const countryName = code => { try { return new Intl.DisplayNames(['ru'], { type: 'region' }).of(code); } catch (e) { return code; } };
+  let vpnHost = null;
+  // force — показать даже если сегодня уже закрывали (когда загрузка данных сломалась)
+  async function checkVpn(force) {
+    if (SET.vpn === 'off' || (vpnHost && vpnHost.isConnected)) return;
+    if (!force && vpnStore().until > Date.now()) return;
+    const code = await myCountry();
+    if (!code || code === 'BY' || SET.vpn === 'off' || (vpnHost && vpnHost.isConnected) || !document.body) return;
+    const h = makeHost('ediary-stats-vpn');
+    vpnHost = h.host;
+    h.root.innerHTML = `<div class="vpn-pop" role="alertdialog" aria-label="Похоже, включён VPN">
+      <div class="vpn-top"><span class="vpn-ico">🛡️</span><div><b>Похоже, включён VPN</b>
+      <div class="muted">Интернет сейчас идёт через: <b>${esc(countryName(code))}</b></div></div>
+      <button class="vpn-x" data-vpn="later" aria-label="Закрыть">${ICON_X}</button></div>
+      <p>Электронный дневник открывается только из Беларуси. Если что-то не загружается — выключите VPN или добавьте сайт в исключения VPN («раздельное туннелирование» / split tunneling).</p>
+      <div class="vpn-btns"><button class="btn" data-vpn="later">Понятно</button><button class="btn ghost" data-vpn="never">Не показывать</button></div></div>`;
+    h.root.addEventListener('click', e => {
+      const b = e.target.closest('[data-vpn]');
+      if (!b) return;
+      if (b.dataset.vpn === 'never') { SET.vpn = 'off'; saveSettings(); }
+      else { const t = new Date(); t.setHours(24, 0, 0, 0); vpnSave({ until: t.getTime() }); } // до завтра
+      vpnHost.remove();
+    });
+    document.body.appendChild(vpnHost);
   }
 
   // ---- Проверка обновлений: читаем @version из файла на GitHub ----
@@ -1347,6 +1409,7 @@
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
   else mount();
+  setTimeout(() => checkVpn(false), 2500); // после загрузки страницы
 
   // Сайт — SPA: страница перерисовывается без перезагрузки. Следим, чтобы кнопки не пропадали.
   let queued = false;
