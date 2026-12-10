@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.14.0
+// @version      1.14.1
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,7 +17,7 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.14.0';
+  const VERSION = '1.14.1';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
@@ -86,6 +86,10 @@
   const THEME_CSS = `html.eds-dark { color-scheme: dark; background: #131313; --eds-primary: #3b3b3b; }
     html.eds-theme.eds-theme { background: var(--eds-bg); }
     html.eds-theme:not(.eds-dark) { color-scheme: light; }
+    /* Телефон: шапка и выезжающее меню у сайта залиты синим (= акцент темы) — делаем как на компьютере: цвет карточек и текст темы */
+    html.eds-theme header.MuiAppBar-root, html.eds-theme .MuiModal-root .MuiDrawer-paper { background: var(--eds-paper) !important; color: var(--eds-text) !important; box-shadow: 0 1px 0 var(--eds-line), 0 8px 24px rgba(0,0,0,.25) !important; }
+    html.eds-theme header.MuiAppBar-root *:not(.MuiChip-root, .MuiChip-root *), html.eds-theme .MuiModal-root .MuiDrawer-paper *:not(.MuiChip-root, .MuiChip-root *, a.active, a.active *) { color: var(--eds-text) !important; }
+    html.eds-theme .MuiModal-root .MuiDrawer-paper hr, html.eds-theme .MuiModal-root .MuiDrawer-paper .MuiDivider-root { border-color: var(--eds-line) !important; }
     html.eds-img body { background: var(--eds-img) center / cover no-repeat fixed, var(--eds-bg) !important; }
     html.eds-glass .MuiPaper-root, html.eds-glass header, html.eds-glass nav, html.eds-glass .MuiDrawer-paper { -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3); }
     .eds-ten { position: relative; overflow: hidden; }
@@ -304,6 +308,9 @@
     tog('eds-img', !!(T && T.bgImage)); tog('eds-glass', !!(T && T.glass));
     const prop = (k, v) => { if (v) { if (de.style.getPropertyValue(k) !== v) de.style.setProperty(k, v); } else if (de.style.getPropertyValue(k)) de.style.removeProperty(k); };
     prop('--eds-bg', T && T.colors.bg);
+    prop('--eds-paper', T && T.colors.paper);
+    prop('--eds-text', T && T.colors.text);
+    prop('--eds-line', T && toCss(mixC(parseColor(T.colors.paper.slice(0, 7)), parseColor(T.colors.text), .18)));
     prop('--eds-primary', T && T.colors.accent);
     prop('--eds-on', T && T.colors.onAccent);
     prop('--eds-img', T && T.bgImage && cssImg(T.bgImage));
