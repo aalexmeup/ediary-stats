@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.13.1
+// @version      1.14.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,14 +17,14 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.13.1';
+  const VERSION = '1.14.0';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
   // theme: light | dark | auto | p:<id> (тема автора из themes.json) | m:<id> (своя тема)
   // logo: custom | site; marks/fx/vpn/tilt: on | off; season: auto | snow | leaves | petals | fireflies | off
-  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on', vpn: 'on', season: 'auto', tilt: 'on', title: '' }; // title: свой заголовок сайта ('' — как на сайте)
+  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on', vpn: 'on', season: 'auto', tilt: 'on', title: '', topbar: 'on' }; // title: свой заголовок сайта ('' — как на сайте)
   try { Object.assign(SET, JSON.parse(localStorage.getItem(SET_KEY) || '{}')); } catch (e) { /* нет хранилища — значения по умолчанию */ }
   function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(SET)); } catch (e) { /* не сохранится, но работает */ } }
   const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
@@ -1084,6 +1084,22 @@
     } else if (origDocTitle != null) { document.title = origDocTitle; origDocTitle = null; }
   }
 
+  // ---- Верхняя панель с заголовком: можно скрыть (только на компьютере — на телефоне в ней кнопка меню) ----
+  const TB = { el: null };
+  function placeTopBar() {
+    const side = document.querySelector('a[data-testid="side-menu-logo"]');
+    const desktop = !!(side && side.getClientRects().length);
+    let bar = TB.el && TB.el.isConnected ? TB.el : null;
+    if (!bar) {
+      const t = document.querySelector('[data-eds-title]');
+      bar = (t && t.closest('header, .MuiAppBar-root')) || document.querySelector('header.MuiAppBar-root');
+      if (!bar || bar.contains(side)) return;
+      TB.el = bar;
+    }
+    const v = SET.topbar === 'off' && desktop ? 'none' : '';
+    if (bar.style.display !== v) bar.style.display = v;
+  }
+
   // ---------- Кнопка «Домашние задания» рядом с «Текущие уроки» / «Итоговые отметки» ----------
   // Это две MUI-кнопки (contained = выбрана, outlined = нет). Наша — копия; при выборе меняемся с ними классами,
   // прячем содержимое под рядом кнопок и показываем домашние задания на его месте.
@@ -1513,6 +1529,7 @@
       saveSettings();
       applyTheme();
       updateSeason();
+      placeTopBar();
       if (t.dataset.k === 'tilt' && t.dataset.v === 'on') askGyro();
       placeLogo();
       colorMarks(true);
@@ -1632,6 +1649,8 @@
           ${cur ? `<button class="btn sm ghost" data-act="tedit">${cur === 'm' ? 'Изменить тему' : 'Изменить копию'}</button><button class="btn sm ghost" data-act="tcode">Скопировать код</button>` : ''}</div>`}
       </div>
       <div class="section"><div class="shead">Оформление</div>
+        <div class="set"><div class="grow">Верхняя панель<span class="lbl">Полоса с заголовком над страницей. Скрывается только на компьютере — на телефоне в ней кнопка меню</span></div>
+          ${seg('topbar', [['on', 'Показывать'], ['off', 'Скрыть']])}</div>
         <div class="set"><div class="grow">Заголовок сайта<span class="lbl">Вместо «Электронный дневник» вверху страницы и в названии вкладки (окна). Пусто — как на сайте</span></div>
           <input class="tin" type="text" data-set="title" maxlength="40" placeholder="Электронный дневник" value="${esc(SET.title || '')}"></div>
         <div class="set"><div class="grow">Логотип<span class="lbl">«Электронный Недодневник» вместо логотипа сайта</span></div>
@@ -2349,6 +2368,7 @@
     placeSidebar();
     placeLogo();
     placeTitle();
+    placeTopBar();
     placeHwTab();
     colorMarks();
     seedSeen();
