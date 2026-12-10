@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.6.1
+// @version      1.6.2
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,7 +17,7 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.6.1';
+  const VERSION = '1.6.2';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
@@ -65,7 +65,10 @@
     const [h, s, l] = toHsl(c[0], c[1], c[2]);
     const gray = v => { const x = Math.max(0, Math.min(1, v)) * 255; return [x, x, x, c[3]]; };
     if (role === 'bg' && c[3] < 1 && l < .25) return c; // затемняющие подложки (под окнами) оставляем
-    if (h >= 195 && h <= 245 && s > .3 && l > .2 && l < .8) { // синий акцент сайта → серый
+    if (role !== 'text' && h >= 30 && h <= 65 && s > .5 && l > .55 && l <= .85) { // жёлтая подсветка (сегодняшний день) → светлее остальных серых
+      return role === 'border' ? gray(.42) : gray(.3);
+    }
+    if (h >= 195 && h <= 245 && s > .3 && l > .2 && l < .86) { // синий акцент и голубые рамки → серый
       return role === 'text' ? gray(.75) : role === 'border' ? gray(.3) : gray(.23 + (l - .58) * .4);
     }
     if (s < .3 || l > .85) { // белые, серые, бледные фоны и тёмный текст

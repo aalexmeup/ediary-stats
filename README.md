@@ -7,7 +7,7 @@ averages per subject, mark distribution, trends, absences, quarter marks and
 is involved and no password is entered: the script reuses the site's own login.
 
 - Script: `ediary-stats.user.js` (single file, no dependencies)
-- Current version: **1.6.1** (1.5.0: homework tab, settings, dark theme · 1.5.1: dark theme = black + gray, no blue · 1.5.2: custom logo "Электронный Недодневник" · 1.6.0: "Домашние задания" button on the diary page, logo fixed for the real site · 1.6.1: gray logo in dark theme (`LOGO_DARK`), logo 52px)
+- Current version: **1.6.2** (1.5.0: homework tab, settings, dark theme · 1.5.1: dark theme = black + gray, no blue · 1.5.2: custom logo "Электронный Недодневник" · 1.6.0: "Домашние задания" button on the diary page, logo fixed for the real site · 1.6.1: gray logo in dark theme (`LOGO_DARK`), logo 52px · 1.6.2: dark theme: yellow highlights and light-blue borders → gray)
 - Built: Dec 2026
 
 ---
