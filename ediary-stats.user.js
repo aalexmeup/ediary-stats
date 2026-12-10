@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.8.0
+// @version      1.9.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,7 +17,8 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.8.0';
+  const VERSION = '1.9.0';
+  const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
@@ -562,6 +563,10 @@
   .hw .txt { margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .hw .txt a { color: var(--link); }
 
+  .btn { display: inline-flex; align-items: center; height: 38px; padding: 0 18px; border-radius: 8px; border: 0; background: var(--primary); color: #fff; font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap; }
+  .btn.ghost { background: var(--paper); color: var(--text); border: 1px solid var(--line); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .view.dot::after { content: ''; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--e); vertical-align: middle; }
   .set { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; padding: 6px 4px; }
   .set .grow { flex: 1 1 180px; }
   .set .lbl { font-size: 12px; color: var(--text2); display: block; margin-top: 2px; }
@@ -899,6 +904,7 @@
 
   // Показать текущую вкладку: статистика / домашние задания / настройки
   async function show() {
+    checkUpdate(false); // тихо, не чаще раза в 6 часов
     if (S.view === 'settings') return renderSettings();
     const view = S.view;
     if (!S.base && currentToken()) {
@@ -1022,6 +1028,7 @@
     else if (act === 'q') { S.quarter = t.dataset.q; render(); }
     else if (act === 'sort') { S.sort = S.sort === 'name' ? 'avg' : 'name'; render(); }
     else if (act === 'confetti') confetti();
+    else if (act === 'checkupd') checkUpdate(true);
     else if (act === 'heat') {
       page.querySelectorAll('.heat i.on').forEach(x => x.classList.remove('on'));
       t.classList.add('on');
@@ -1044,7 +1051,7 @@
   const TITLES = { stats: 'Статистика успеваемости', hw: 'Домашние задания', settings: 'Настройки' };
 
   function shell(body) {
-    const views = VIEWS.map(([v, t]) => `<button class="view ${S.view === v ? 'on' : ''}" data-act="view" data-v="${v}">${t}</button>`).join('');
+    const views = VIEWS.map(([v, t]) => `<button class="view ${S.view === v ? 'on' : ''} ${v === 'settings' && S.upd.state === 'new' ? 'dot' : ''}" data-act="view" data-v="${v}">${t}</button>`).join('');
     return `<div class="banner"><div class="aurora"><i></i><i></i><i></i></div><h1>${TITLES[S.view]}</h1>${V.who ? `<div class="who">${esc(V.who)}</div>` : ''}
       <div class="acts">${S.view !== 'settings' ? `<button class="sq" data-act="refresh" aria-label="Обновить" title="Обновить">${ICON_R}</button>` : ''}
       <button class="sq" data-act="close" aria-label="Закрыть" title="Закрыть">${ICON_X}</button></div></div>
@@ -1110,6 +1117,7 @@
         <div class="set"><div class="grow">Эффекты<span class="lbl">Анимации, паутина и карта отметок появляются с анимацией, конфетти, блеск на десятках</span></div>
           ${seg('fx', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       </div>
+      <div class="section"><div class="shead">Обновления</div>${updateRow()}</div>
       <p class="note">Статистика дневника ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
   }
 
@@ -1132,6 +1140,45 @@
       const v = i + 1;
       return `<div class="bar"><em class="t-${tone(v)}">${c || ''}</em><i class="bg-${tone(v)}" style="--i:${i};height:${(c / max) * 100}%;max-height:calc(100% - 40px);opacity:${c ? 1 : .18}"></i><small>${v}</small></div>`;
     }).join('')}</div>`;
+  }
+
+  // ---- Проверка обновлений: читаем @version из файла на GitHub ----
+  // Установить новую версию может только менеджер скриптов: открываем ссылку на .user.js — он предложит «Обновить».
+  const UPD_KEY = 'ediary-stats-update';
+  const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+  S.upd = (() => { try { return JSON.parse(localStorage.getItem(UPD_KEY) || 'null'); } catch (e) { return null; } })() || { state: 'idle' };
+  if (S.upd.ver && !newer(S.upd.ver, VERSION)) S.upd = { state: 'idle' }; // уже обновились
+  async function checkUpdate(manual) {
+    if (!manual && S.upd.at && Date.now() - S.upd.at < 6 * 3600e3) return; // сами — не чаще раза в 6 часов
+    S.upd = { ...S.upd, state: 'checking' };
+    if (manual && S.view === 'settings' && V.open) renderSettings();
+    try {
+      const r = await fetch(`${UPDATE_URL}?t=${Date.now()}`, { cache: 'no-store', credentials: 'omit' });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const m = /@version\s+([\d.]+)/.exec(await r.text());
+      if (!m) throw new Error('нет версии в файле');
+      S.upd = { state: newer(m[1], VERSION) ? 'new' : 'latest', ver: m[1], at: Date.now() };
+    } catch (e) {
+      S.upd = { state: 'error', err: e.message, at: manual ? 0 : Date.now() };
+    }
+    try { localStorage.setItem(UPD_KEY, JSON.stringify({ ...S.upd, state: S.upd.state === 'new' ? 'new' : 'idle' })); } catch (e) { /* не страшно */ }
+    if (V.open) { if (S.view === 'settings') renderSettings(); else markSettingsTab(); }
+  }
+  function markSettingsTab() {
+    const b = page && page.querySelector('.view[data-v="settings"]');
+    if (b) b.classList.toggle('dot', S.upd.state === 'new');
+  }
+  function updateRow() {
+    const u = S.upd;
+    const status = u.state === 'checking' ? 'Проверяю…'
+      : u.state === 'new' ? `<b class="t-a">Доступна версия ${esc(u.ver)}</b>`
+      : u.state === 'latest' ? 'У вас последняя версия ✓'
+      : u.state === 'error' ? `<span class="t-e">Не удалось проверить (${esc(u.err)})</span>`
+      : 'Обновления ставятся сами раз в день; можно проверить сейчас';
+    const btn = u.state === 'new'
+      ? `<a class="btn" href="${UPDATE_URL}" target="_blank" rel="noopener">Обновить до ${esc(u.ver)}</a>`
+      : `<button class="btn ghost" data-act="checkupd" ${u.state === 'checking' ? 'disabled' : ''}>Проверить обновления</button>`;
+    return `<div class="set"><div class="grow">Версия ${VERSION}<span class="lbl">${status}</span></div>${btn}</div>`;
   }
 
   // ---- Эффекты: паутина предметов, тепловая карта, счётчики, конфетти ----
