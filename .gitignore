@@ -3,3 +3,4 @@ tools/*.woff2
 *.har
 *.png
 .claude/
+.test/

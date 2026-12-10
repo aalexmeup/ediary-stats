@@ -7,7 +7,7 @@ averages per subject, mark distribution, trends, absences, quarter marks and
 is involved and no password is entered: the script reuses the site's own login.
 
 - Script: `ediary-stats.user.js` (single file, no dependencies)
-- Current version: **1.11.1** (1.5.0: homework tab, settings, dark theme · 1.5.1: dark theme = black + gray, no blue · 1.5.2: custom logo "Электронный Недодневник" · 1.6.0: "Домашние задания" button on the diary page, logo fixed for the real site · 1.6.1: gray logo in dark theme (`LOGO_DARK`), logo 52px · 1.6.2: dark theme: yellow highlights and light-blue borders → gray · 1.7.0: colored mark cells, green 10 → scarlet 1 · 1.8.0: visual effects — aurora banner, count-up, subject radar, day heatmap, confetti, shine on 10s · 1.9.0: "Проверить обновления" in settings · 1.10.0: VPN warning popup · 1.10.1: entry buttons renamed «Дневник++»; `@name` kept so managers keep updating the same script) · 1.11.0: week cache, new-mark badges, holiday countdown, colored final marks, «Калькулятор отметок» · 1.11.1: menu items also in the phone slide-out menu)
+- Current version: **1.12.0** (1.5.0: homework tab, settings, dark theme · 1.5.1: dark theme = black + gray, no blue · 1.5.2: custom logo "Электронный Недодневник" · 1.6.0: "Домашние задания" button on the diary page, logo fixed for the real site · 1.6.1: gray logo in dark theme (`LOGO_DARK`), logo 52px · 1.6.2: dark theme: yellow highlights and light-blue borders → gray · 1.7.0: colored mark cells, green 10 → scarlet 1 · 1.8.0: visual effects — aurora banner, count-up, subject radar, day heatmap, confetti, shine on 10s · 1.9.0: "Проверить обновления" in settings · 1.10.0: VPN warning popup · 1.10.1: entry buttons renamed «Дневник++»; `@name` kept so managers keep updating the same script) · 1.11.0: week cache, new-mark badges, holiday countdown, colored final marks, «Калькулятор отметок» · 1.11.1: menu items also in the phone slide-out menu · 1.12.0: themes (author presets from `themes.json`, own themes with an editor, theme codes), seasonal effects + New Year garland, 3D card tilt)
 - Built: Dec 2026
 
 ---
@@ -76,7 +76,27 @@ hw    ─► (from our tab, or the «Домашние задания» button on
 | `markColor()`, `colorMarks()` | Tints the mark cells in the site's day tables (setting `marks: on\|off`): hue = (mark−1)/9·120 (10 green → 1 scarlet), 30 % opacity; `8/9` uses the average, `н` stays uncolored. Finds the column by its header text `Отметка` (also the «Итоговые отметки» table: header `Предмет` + quarter/year columns); each lesson in the cell is a separate block (separated by `<hr>`) |
 | `EM`, `placeHwTab()`, `embedEnter()`, `embedExit()` | Third button "Домашние задания" next to the site's "Текущие уроки" / "Итоговые отметки" (MUI Buttons; selected = `MuiButton-contained`, else `-outlined`). Clicking it swaps classes with the site's buttons, hides the row's week switcher and everything below the row, and inserts the homework view (`#ediary-stats-hw`). Clicking a site button or a menu item restores the page. Structure (from the site's `DiaryPage` bundle): `row > stack > group > [buttons]`, then content siblings |
 | `placeSidebar()`, `placeInline()`, `findContainer()` (menu: `MENU_ITEMS` — desktop `nav`, phone `.MuiDrawer-paper`, which MUI renders at the end of `<body>`; `closeDrawer()` clicks its backdrop) | Where the script plugs into the site's React page |
+| `normTheme()`, `themeFn()`, `curTheme()`, `rootVars()` | Themes. `SET.theme` = `light\|dark\|auto\|p:<id>` (preset from `themes.json`) `\|m:<id>` (own theme, `localStorage` `ediary-stats-mythemes`). `themes.json` is fetched from raw GitHub at most every 10 min, cached in `ediary-stats-themes`, so new presets appear without a script update. `normTheme()` validates everything (hex colors only, Google Fonts name `[A-Za-z0-9 ]`, background = https URL or CSS gradient) — theme codes and JSON can't inject CSS. `themeFn()` maps the site's colors like `darkColor()`, but to the theme's colors; `rootVars()` gives our Shadow DOM the same palette |
+| `renderSettings()`, `editorHtml()`, `onThemeAct()`, `onPageInput()` | Settings → Тема: theme cards, «Создать тему» editor with live preview (`DRAFT`), «Скопировать код» (`EDT1:` + base64 JSON), «Вставить код темы», «JSON для themes.json» |
+| `updateSeason()`, `effectKind()`, `seasonFrame()` | Seasonal effects (setting `season: auto\|snow\|leaves\|petals\|fireflies\|off`; a theme's `effect` overrides it, `none` = no effect): one click-through canvas `#ediary-stats-season` on top. Auto: Dec–Feb snow, Mar–May petals, Jun–Aug fireflies, Sep–Nov leaves. Snow from 15 Dec to 14 Jan adds a blinking garland at the top. ~30 fps on phones. Off with «Эффекты» or *reduce motion* |
+| `tiltInit()`, `gyroStart()`, `askGyro()` | 3D tilt (setting `tilt`): `.kpi`, `.subj`, `.tcard` follow the mouse with a glare; on phones they follow the phone's tilt (`deviceorientation`; iPhone asks permission when the setting is switched on) |
 | `tick()` + MutationObserver | Re-adds the buttons when the SPA redraws the page |
+
+### Making themes (`themes.json`)
+Easiest: Настройки → «Создать тему», pick colors (the site changes live), then «JSON для themes.json» and paste the result into the `themes` list in `themes.json`, commit, push. Every device gets it within ~10 minutes, no script update needed. Fields:
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique, `a-z 0-9 _ -`. Don't change it later, or people using the theme fall back to light |
+| `name` | Shown on the card (max 30 chars) |
+| `base` | `dark` or `light`: how to recolor site colors the theme doesn't name |
+| `colors.bg` / `paper` / `text` | Page background / white cards / text. `paper` may have alpha (`#12263acc`) for see-through cards |
+| `colors.accent` / `onAccent` / `link` | Replaces the site's blue / text on it / links and icons (last two optional, picked automatically) |
+| `colors.head` / `today` | Light-blue table and day headers / the yellow "today" highlight |
+| `effect` | `snow`, `leaves`, `petals`, `fireflies`, `stars`, `none`, or omit = user's seasonal setting |
+| `font` | Google Fonts family with Cyrillic (e.g. `Nunito`, `Comfortaa`, `Rubik`) |
+| `bgImage` | `https://…` image or a CSS gradient; makes the gray page background transparent |
+| `glass` | `true` = frosted-glass blur under cards |
 
 ### Site theme (taken from the site's bundle)
 Fonts: `Inter Variable` for text, `Unbounded Variable` for headings. Colors: primary `#4982DD`, light-blue

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.11.1
+// @version      1.12.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,19 +17,78 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.11.1';
+  const VERSION = '1.12.0';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
-  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on', vpn: 'on' }; // theme: light | dark | auto; logo: custom | site; marks/fx/vpn: on | off
+  // theme: light | dark | auto | p:<id> (тема автора из themes.json) | m:<id> (своя тема)
+  // logo: custom | site; marks/fx/vpn/tilt: on | off; season: auto | snow | leaves | petals | fireflies | off
+  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on', vpn: 'on', season: 'auto', tilt: 'on' };
   try { Object.assign(SET, JSON.parse(localStorage.getItem(SET_KEY) || '{}')); } catch (e) { /* нет хранилища — значения по умолчанию */ }
   function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(SET)); } catch (e) { /* не сохранится, но работает */ } }
+  const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v == null ? d : v; } catch (e) { return d; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ок */ } };
+
+  // ---- Свои темы ----
+  // Темы автора лежат в themes.json на GitHub (скачиваются, новые появляются без обновления скрипта),
+  // свои — в localStorage. Тема = основа (светлая/тёмная) + цвета, на которые перекрашиваются цвета сайта.
+  const THEMES_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/themes.json';
+  const PRESETS_KEY = 'ediary-stats-themes';   // { at, list } — кэш themes.json
+  const MINE_KEY = 'ediary-stats-mythemes';    // [тема, …]
+  const T_COLORS = ['bg', 'paper', 'text', 'accent', 'head', 'today', 'link', 'onAccent'];
+  const T_EFFECTS = ['', 'snow', 'leaves', 'petals', 'fireflies', 'stars', 'none'];
+  const HEX_RE = /^#[0-9a-f]{6}([0-9a-f]{2})?$/i;
+  const GRAD_RE = /^(?:\s*(?:repeating-)?(?:linear|radial|conic)-gradient\((?:[^;{}<>()\\"']|\([^;{}<>()\\"']*\))*\)\s*,?)+$/i;
+  const IMG_RE = /^https:\/\/[^\s"'()<>;{}\\]{4,500}$/i;
+  const hex2 = n => Math.round(Math.max(0, Math.min(255, n))).toString(16).padStart(2, '0');
+  const rgbHex = c => '#' + hex2(c[0]) + hex2(c[1]) + hex2(c[2]);
+  const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
+  const mixC = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, (a[3] == null ? 1 : a[3]) + ((b[3] == null ? 1 : b[3]) - (a[3] == null ? 1 : a[3])) * t];
+  // Проверяем всё, что пришло из themes.json / кода темы: в CSS попадают только цвета, имя шрифта и безопасный фон
+  function normTheme(t, id) {
+    if (!t || typeof t !== 'object') return null;
+    const src = t.colors && typeof t.colors === 'object' ? t.colors : {};
+    const base = t.base === 'light' ? 'light' : 'dark';
+    const c = {};
+    for (const k of T_COLORS) if (typeof src[k] === 'string' && HEX_RE.test(src[k].trim())) c[k] = src[k].trim().toLowerCase();
+    const D = base === 'dark'
+      ? { bg: '#131313', paper: '#000000', text: '#e6e6e6', accent: '#4982dd', head: '#262626', today: '#4d4d4d' }
+      : { bg: '#f0f2f5', paper: '#ffffff', text: '#252525', accent: '#4982dd', head: '#dce5f1', today: '#fff1c2' };
+    for (const k in D) if (!c[k]) c[k] = D[k];
+    const acc = parseColor(c.accent);
+    if (!c.link) c.link = base === 'dark' && lum(acc) < .55 ? rgbHex(mixC(acc, [255, 255, 255, 1], .35)) : c.accent;
+    if (!c.onAccent) c.onAccent = lum(acc) > .6 ? '#111111' : '#ffffff';
+    const font = typeof t.font === 'string' && /^[A-Za-z0-9 ]{1,40}$/.test(t.font.trim()) ? t.font.trim() : '';
+    const bgImage = typeof t.bgImage === 'string' && (GRAD_RE.test(t.bgImage.trim()) || IMG_RE.test(t.bgImage.trim())) ? t.bgImage.trim() : '';
+    const tid = String(id || t.id || '').toLowerCase();
+    return {
+      id: /^[a-z0-9_-]{1,32}$/.test(tid) ? tid : 't' + Date.now().toString(36),
+      name: String(t.name || 'Без названия').slice(0, 30), base, colors: c,
+      effect: T_EFFECTS.includes(t.effect) ? t.effect : '', font, bgImage, glass: !!t.glass,
+    };
+  }
+  const presets = () => (lsGet(PRESETS_KEY, {}).list || []).map(t => normTheme(t)).filter(Boolean);
+  const myThemes = () => (lsGet(MINE_KEY, []) || []).map(t => normTheme(t)).filter(Boolean);
+  let DRAFT = null; // тема, которую сейчас редактируют (живой предпросмотр)
+  function curTheme() {
+    if (DRAFT) return DRAFT;
+    const m = /^([pm]):(.+)$/.exec(SET.theme || '');
+    if (!m) return null;
+    return (m[1] === 'p' ? presets() : myThemes()).find(t => t.id === m[2]) || null;
+  }
+  let TH = { key: null, t: null }; // кэш: curTheme() читает localStorage, а applyTheme зовётся часто
+  const theme = () => TH.t;
 
   // Тёмная тема для всего сайта: перекрашиваем CSS-правила самого сайта.
   // Белое → чёрное, светло-серое/голубоватое → тёмно-серое, синий акцент → серый, текст → светлый.
   // Цветные отметки (зелёные, красные…) не трогаем. Исходные значения запоминаем, чтобы вернуть светлую тему.
   const THEME_CSS = `html.eds-dark { color-scheme: dark; background: #131313; --eds-primary: #3b3b3b; }
+    html.eds-theme.eds-theme { background: var(--eds-bg); }
+    html.eds-theme:not(.eds-dark) { color-scheme: light; }
+    html.eds-img body { background: var(--eds-img) center / cover no-repeat fixed, var(--eds-bg) !important; }
+    html.eds-font body, html.eds-font body *:not(svg, svg *) { font-family: var(--eds-font) !important; }
+    html.eds-glass .MuiPaper-root, html.eds-glass header, html.eds-glass nav, html.eds-glass .MuiDrawer-paper { -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3); }
     .eds-ten { position: relative; overflow: hidden; }
     .eds-ten::after { content: ''; position: absolute; inset: 0; pointer-events: none;
       background: linear-gradient(110deg, transparent 35%, rgba(255,255,255,.6) 50%, transparent 65%); background-size: 250% 100%;
@@ -40,7 +99,7 @@
     .eds-new { box-shadow: inset 0 0 0 2px #F14343, 0 0 12px rgba(241,67,67,.55); animation: eds-glow 1.6s ease-in-out infinite; }
     @keyframes eds-glow { 50% { box-shadow: inset 0 0 0 2px #F14343, 0 0 2px rgba(241,67,67,.2); } }
     @media (prefers-reduced-motion: reduce) { .eds-new { animation: none; } }`;
-  const RC = { on: false, done: new Set(), orig: new WeakMap() };
+  const RC = { on: false, key: '', fn: null, done: new Set(), orig: new WeakMap() };
 
   function parseColor(s) {
     s = s.toLowerCase();
@@ -97,6 +156,43 @@
     if (name.startsWith('background')) return 'bg';
     return null;
   }
+  // Своя тема: те же правила, что у тёмной, но цвета берутся из темы.
+  // Белое → «карточки», серый фон → «фон», голубые заголовки → «заголовки», синий → «акцент», жёлтое → «сегодня».
+  function themeFn(T) {
+    const P = {};
+    for (const k of T_COLORS) P[k] = parseColor(T.colors[k]);
+    const W = [255, 255, 255, 1], K = [0, 0, 0, 1], dark = T.base === 'dark';
+    const PS = [P.paper[0], P.paper[1], P.paper[2], 1]; // карточки без прозрачности — для текста и рамок
+    const clamp = v => Math.max(0, Math.min(1, v));
+    return (c, role) => {
+      const [h, s, l] = toHsl(c[0], c[1], c[2]);
+      const A = c[3];
+      const out = x => [x[0], x[1], x[2], A * (x[3] == null ? 1 : x[3])];
+      if (role === 'bg' && A < 1 && l < .25) return c; // затемняющие подложки под окнами
+      if (role !== 'text' && h >= 30 && h <= 65 && s > .5 && l > .55 && l <= .85) return out(role === 'border' ? mixC(P.today, P.text, .2) : P.today);
+      if (h >= 195 && h <= 245 && s > .3 && l > .2 && l < .86) { // синий акцент
+        if (role === 'text') return out(P.link);
+        const d = (l - .58) * .7; // оттенки посветлее/потемнее (наведение, нажатие) сохраняем
+        return out(d > 0 ? mixC(P.accent, W, d) : mixC(P.accent, K, -d));
+      }
+      if (role !== 'text' && h >= 190 && h <= 250 && s > .2 && l >= .86 && l < .985) { // голубые заголовки и подсветки
+        return out(mixC(P.paper, P.head, clamp((.985 - l) / .08)));
+      }
+      if (s < .3 || l > .85) {
+        if (!dark && s >= .3) return c; // в светлой теме пастельные цвета оставляем
+        if (role === 'text') return l > .9 ? out(P.onAccent) : out(mixC(PS, P.text, clamp((1 - l) / .85)));
+        if (role === 'border') return out(mixC(PS, P.text, clamp((1 - l) * 1.5 + .05)));
+        if (l >= .985) return out(P.paper);
+        if (l >= .9) {
+          if (T.bgImage && l > .93 && l < .975) return [0, 0, 0, 0]; // серый фон страницы — прозрачный, видна картинка
+          return out(mixC(P.paper, P.bg, clamp((.985 - l) / .035)));
+        }
+        return out(mixC(P.bg, P.text, clamp((.9 - l) * 1.2)));
+      }
+      if (dark && role === 'text' && l < .4) return fromHsl(h, s, .65, A); // тёмный цветной текст — светлее
+      return c;
+    };
+  }
   const COLOR_RE = /#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|\b(?:white|black)\b/gi;
 
   function recolorRule(rule) {
@@ -107,7 +203,7 @@
         const name = st[i], role = colorRole(name);
         if (!role) continue;
         const v = st.getPropertyValue(name);
-        const nv = v.replace(COLOR_RE, m => { const c = parseColor(m); return c ? toCss(darkColor(c, role)) : m; });
+        const nv = v.replace(COLOR_RE, m => { const c = parseColor(m); return c ? toCss(RC.fn(c, role)) : m; });
         if (nv !== v) saved.push([name, v, st.getPropertyPriority(name), nv]);
       }
       for (const [name, , prio, nv] of saved) st.setProperty(name, nv, prio);
@@ -137,8 +233,47 @@
   };
 
   const darkMQ = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-  const isDark = () => SET.theme === 'dark' || (SET.theme === 'auto' && !!darkMQ && darkMQ.matches);
+  const sysDark = () => SET.theme === 'dark' || (SET.theme === 'auto' && !!darkMQ && darkMQ.matches);
+  const isDark = () => (TH.t ? TH.t.base === 'dark' : sysDark());
   const ROOTS = []; // наши Shadow DOM — им включаем свою тёмную палитру
+  const cssImg = v => (/^https:/i.test(v) ? `url("${v}")` : v);
+  // Палитра наших окон (Shadow DOM) из цветов темы
+  function rootVars(T) {
+    if (!T) return '';
+    const c = k => parseColor(T.colors[k]);
+    const K = [0, 0, 0, 1], paper = c('paper'), solid = [paper[0], paper[1], paper[2], 1], acc = c('accent');
+    const v = {
+      '--primary': toCss(acc), '--primary-dark': toCss(mixC(acc, K, .15)), '--primary-bg': toCss(mixC(solid, acc, .18)),
+      '--page': toCss(c('bg')), '--paper': toCss(paper), '--head': toCss(c('head')), '--head-soft': toCss(mixC(solid, c('head'), .55)),
+      '--cyan': toCss(mixC(solid, acc, .1)), '--text': toCss(c('text')), '--text2': toCss(mixC(c('text'), solid, .4)),
+      '--line': toCss(mixC(solid, c('text'), .14)), '--link': toCss(c('link')), '--on': toCss(c('onAccent')),
+      '--fab-shadow': toCss([acc[0], acc[1], acc[2], .4]),
+    };
+    if (T.font) { v['--font'] = `'${T.font}', 'Inter Variable', Inter, sans-serif`; v['--fonth'] = v['--font']; }
+    if (T.bgImage) v['--img'] = cssImg(T.bgImage);
+    return Object.entries(v).map(([k, x]) => `${k}:${x}`).join(';');
+  }
+  function applyRoot(r) {
+    const T = TH.t;
+    r.classList.toggle('dark', isDark());
+    r.classList.toggle('fx', SET.fx !== 'off');
+    r.classList.toggle('th', !!T);
+    r.classList.toggle('img', !!(T && T.bgImage));
+    r.classList.toggle('glass', !!(T && T.glass));
+    if (r.dataset.tk !== TH.key) { r.style.cssText = rootVars(T); r.dataset.tk = TH.key; }
+  }
+  function fontLink(name) {
+    let l = document.getElementById('ediary-stats-font');
+    if (!name) { if (l) l.remove(); return; }
+    const fam = name.replace(/ /g, '+');
+    if (l && l.dataset.fam === fam) return;
+    if (!l) { l = document.createElement('link'); l.id = 'ediary-stats-font'; l.rel = 'stylesheet'; }
+    l.dataset.fam = fam;
+    l.onerror = () => { if (l.dataset.fam === fam && !l.dataset.fb) { l.dataset.fb = '1'; l.href = `https://fonts.googleapis.com/css2?family=${fam}&display=swap`; } }; // у шрифта нет жирных начертаний
+    delete l.dataset.fb;
+    l.href = `https://fonts.googleapis.com/css2?family=${fam}:wght@400;500;600;700&display=swap`;
+    if (!l.isConnected) (document.head || document.documentElement).appendChild(l);
+  }
   function applyTheme() {
     let st = document.getElementById('ediary-stats-theme');
     if (!st || !st.isConnected) {
@@ -147,12 +282,28 @@
       st.textContent = THEME_CSS;
       (document.head || document.documentElement).appendChild(st);
     }
+    const T = curTheme();
+    TH.t = T;
     const dark = isDark();
-    if (dark) recolorAll(); // уже перекрашенные правила пропускаются, так что это дёшево
-    else if (RC.on) restoreAll();
-    RC.on = dark;
-    if (document.documentElement.classList.contains('eds-dark') !== dark) document.documentElement.classList.toggle('eds-dark', dark);
-    ROOTS.forEach(r => { r.classList.toggle('dark', dark); r.classList.toggle('fx', SET.fx !== 'off'); });
+    const key = T ? 'c' + JSON.stringify(T) : dark ? 'dark' : '';
+    if (key !== RC.key) {
+      if (RC.on) restoreAll();
+      RC.key = key; RC.on = !!key; RC.fn = T ? themeFn(T) : darkColor;
+    }
+    TH.key = key;
+    if (RC.on) recolorAll(); // уже перекрашенные правила пропускаются, так что это дёшево
+    const de = document.documentElement, cl = de.classList;
+    const tog = (c, on) => { if (cl.contains(c) !== on) cl.toggle(c, on); };
+    tog('eds-dark', dark); tog('eds-theme', !!T);
+    tog('eds-img', !!(T && T.bgImage)); tog('eds-font', !!(T && T.font)); tog('eds-glass', !!(T && T.glass));
+    const prop = (k, v) => { if (v) { if (de.style.getPropertyValue(k) !== v) de.style.setProperty(k, v); } else if (de.style.getPropertyValue(k)) de.style.removeProperty(k); };
+    prop('--eds-bg', T && T.colors.bg);
+    prop('--eds-primary', T && T.colors.accent);
+    prop('--eds-on', T && T.colors.onAccent);
+    prop('--eds-img', T && T.bgImage && cssImg(T.bgImage));
+    prop('--eds-font', T && T.font && `'${T.font}', sans-serif`);
+    if (document.head) fontLink(T && T.font);
+    ROOTS.forEach(applyRoot);
     try { placeLogo(); } catch (e) { /* ещё рано: страница не загружена */ }
   }
   applyTheme();
@@ -532,7 +683,7 @@
     --a: #2A9D90; --a-bg: #DDF5F1; --b: #4982DD; --b-bg: #DAEDFE; --c: #C9940F; --c-bg: #FFF5DD;
     --d: #E06A12; --d-bg: #FFEBDC; --e: #F14343; --e-bg: #FFE6E6; --n: #5E5E5E; --n-bg: #F0F2F5;
     --abs: #BF31CC; --abs-bg: #F8E6F9; --link: #4982DD; --fab-shadow: rgba(73,130,221,.4);
-    font: 14px/1.45 'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font: 14px/1.45 var(--font, 'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
     color: var(--text); -webkit-font-smoothing: antialiased;
   }
   /* Тёмная тема: белое → чёрное, синий → серый; цвета отметок остаются, но ярче */
@@ -548,7 +699,7 @@
   button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; }
   .fab {
     position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 2147483646;
-    width: 52px; height: 52px; border-radius: 16px; border: 0; background: var(--primary); color: #fff;
+    width: 52px; height: 52px; border-radius: 16px; border: 0; background: var(--primary); color: var(--on, #fff);
     box-shadow: 0 6px 18px var(--fab-shadow); display: grid; place-items: center; cursor: pointer;
     transition: transform .15s, opacity .2s;
   }
@@ -612,7 +763,43 @@
   .confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 2147483647; }
   @media (prefers-reduced-motion: reduce) { .fx *, .fx *::before, .fx *::after { animation: none !important; transition: none !important; } }
 
-  .banner h1 { font: 500 24px/1.25 'Unbounded Variable', Unbounded, 'Inter Variable', sans-serif; margin: 0; letter-spacing: -.01em; }
+  /* ---- Свои темы ---- */
+  .root.th .aurora i:nth-child(1) { background: var(--primary); } .root.th .aurora i:nth-child(2) { background: var(--link); } .root.th .aurora i:nth-child(3) { background: var(--head); }
+  .root.th .aurora i { opacity: .45; }
+  .root.img .page.overlay { background: var(--img) center / cover no-repeat fixed, var(--page); }
+  .root.glass .section, .root.glass .kpi, .root.glass .vpn-pop { -webkit-backdrop-filter: blur(16px) saturate(1.3); backdrop-filter: blur(16px) saturate(1.3); }
+  .tgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; margin: 6px 4px 4px; }
+  .tcard { border: 2px solid transparent; border-radius: 14px; padding: 0; background: none; cursor: pointer; text-align: left; position: relative; }
+  .tcard.on { border-color: var(--primary); }
+  .tprev { height: 74px; border-radius: 11px; padding: 9px; display: flex; flex-direction: column; gap: 5px; overflow: hidden; background-size: cover; background-position: center; box-shadow: inset 0 0 0 1px rgba(127,127,127,.25); }
+  .tprev i { display: block; height: 9px; border-radius: 4px; }
+  .tprev .tp { flex: 1; border-radius: 7px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .tprev .tp i { height: 5px; width: 70%; opacity: .8; } .tprev .tp i + i { width: 45%; }
+  .tname { display: flex; align-items: center; gap: 6px; padding: 6px 4px 2px; font-weight: 500; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tname small { color: var(--text2); font-weight: 400; }
+  .tbtns { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 4px 4px; }
+  .btn.sm { height: 34px; padding: 0 14px; font-size: 13px; }
+  .btn.danger { background: var(--e-bg); color: var(--e); }
+  .ted { margin-top: 14px; padding: 14px; border-radius: 14px; border: 1px dashed var(--line); }
+  .ted .trow { display: flex; align-items: center; gap: 10px; padding: 5px 0; flex-wrap: wrap; }
+  .ted .trow > span { flex: 1 1 150px; font-size: 13px; }
+  .ted .trow > span small { display: block; color: var(--text2); font-size: 11px; }
+  .ted input[type=text] { flex: 1 1 200px; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--text); padding: 0 10px; font: inherit; min-width: 0; }
+  .ted input[type=color] { width: 46px; height: 32px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); padding: 2px; cursor: pointer; }
+  .ted input[type=range] { flex: 1 1 140px; accent-color: var(--primary); }
+  .ted select { height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); color: var(--text); padding: 0 8px; font: inherit; }
+  .tsub { font-size: 12px; color: var(--text2); margin: 14px 4px 0; text-transform: uppercase; letter-spacing: .05em; font-weight: 600; }
+  .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2147483647; background: var(--text); color: var(--paper); padding: 10px 16px; border-radius: 12px; font-size: 13px; font-weight: 500; box-shadow: 0 8px 24px rgba(0,0,0,.25); animation: vpnin .3s cubic-bezier(.2,.9,.3,1.3) both; max-width: calc(100vw - 32px); }
+  .cgrid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0 18px; }
+  .seg { flex-wrap: wrap; }
+
+  /* ---- 3D-наклон карточек ---- */
+  .tilt { position: relative; transition: transform .12s ease-out; will-change: transform; transform-style: preserve-3d; }
+  .tilt::before { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: 2;
+    background: radial-gradient(circle at var(--gx, 50%) var(--gy, 50%), rgba(255,255,255,.28), transparent 60%); mix-blend-mode: soft-light; }
+  .root.dark .tilt::before { background: radial-gradient(circle at var(--gx, 50%) var(--gy, 50%), rgba(255,255,255,.14), transparent 60%); mix-blend-mode: screen; }
+
+  .banner h1 { font: 500 24px/1.25 var(--fonth, 'Unbounded Variable', Unbounded, 'Inter Variable', sans-serif); margin: 0; letter-spacing: -.01em; }
   .banner .who { margin-top: 6px; font-size: 15px; color: var(--text2); font-weight: 500; }
   .banner .acts { position: absolute; top: 18px; right: 18px; display: flex; gap: 8px; }
   .sq { width: 38px; height: 38px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); display: grid; place-items: center; cursor: pointer; color: var(--text); }
@@ -623,7 +810,7 @@
   .tabs::-webkit-scrollbar { display: none; }
   .tab { flex: none; height: 38px; padding: 0 24px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); font-weight: 500; cursor: pointer; }
   .tab:hover { background: var(--cyan); }
-  .tab.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .tab.on { background: var(--primary); border-color: var(--primary); color: var(--on, #fff); }
 
   .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
   .kpi { background: var(--paper); border-radius: 16px; padding: 16px 18px; }
@@ -680,7 +867,7 @@
   .views::-webkit-scrollbar { display: none; }
   .view { flex: 1 0 auto; height: 38px; padding: 0 16px; border: 0; border-radius: 8px; background: transparent; font-weight: 500; cursor: pointer; color: var(--text2); white-space: nowrap; }
   .view:hover { background: var(--cyan); color: var(--text); }
-  .view.on { background: var(--primary); color: #fff; }
+  .view.on { background: var(--primary); color: var(--on, #fff); }
 
   .wk { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
   .wk b { flex: 1; text-align: center; font-weight: 600; }
@@ -692,8 +879,8 @@
   .day b { font: 500 18px/1.2 'Unbounded Variable', Unbounded, sans-serif; }
   .day em { font-style: normal; font-size: 11px; color: var(--text2); min-height: 15px; }
   .day.today { border-color: var(--primary); }
-  .day.on { background: var(--primary); border-color: var(--primary); color: #fff; }
-  .day.on small, .day.on em { color: #fffc; }
+  .day.on { background: var(--primary); border-color: var(--primary); color: var(--on, #fff); }
+  .day.on small, .day.on em { color: var(--on, #fff); opacity: .8; }
   .hwday + .hwday { margin-top: 18px; }
   .hwday h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
   .hw { display: flex; gap: 12px; padding: 12px 4px; border-top: 1px solid var(--head-soft); }
@@ -752,7 +939,7 @@
   .row.fresh { background: linear-gradient(90deg, rgba(241,67,67,.10), transparent); border-radius: 8px; }
   .newtag { display: inline-block; padding: 1px 7px; margin-left: 6px; border-radius: 6px; background: #F14343; color: #fff; font-size: 11px; font-weight: 600; vertical-align: middle; }
   .fab[data-badge]:not([data-badge=""])::after { content: attr(data-badge); position: absolute; top: -6px; right: -6px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; background: #F14343; color: #fff; font: 700 12px/22px Inter, sans-serif; text-align: center; }
-  .btn { display: inline-flex; align-items: center; height: 38px; padding: 0 18px; border-radius: 8px; border: 0; background: var(--primary); color: #fff; font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap; }
+  .btn { display: inline-flex; align-items: center; height: 38px; padding: 0 18px; border-radius: 8px; border: 0; background: var(--primary); color: var(--on, #fff); font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap; }
   .btn.ghost { background: var(--paper); color: var(--text); border: 1px solid var(--line); }
   .btn:disabled { opacity: .5; cursor: default; }
   .view.dot::after { content: ''; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--e); vertical-align: middle; }
@@ -795,8 +982,9 @@
     const h = document.createElement('div');
     h.id = id;
     const sh = h.attachShadow({ mode: 'open' });
-    sh.innerHTML = `<style>${CSS}</style><div class="root${isDark() ? ' dark' : ''}${SET.fx !== 'off' ? ' fx' : ''}"></div>`;
+    sh.innerHTML = `<style>${CSS}</style><div class="root"></div>`;
     const root = sh.querySelector('.root');
+    applyRoot(root);
     ROOTS.push(root);
     return { host: h, root };
   }
@@ -818,6 +1006,9 @@
     p.root.innerHTML = '<div class="page"></div>';
     page = p.root.querySelector('.page');
     page.addEventListener('click', onPageClick);
+    page.addEventListener('input', onPageInput);
+    page.addEventListener('change', onPageInput);
+    tiltInit(page);
     updateFab();
   }
 
@@ -904,6 +1095,9 @@
       h.root.innerHTML = '<div class="page emb"></div>';
       EM.page = h.root.querySelector('.page');
       EM.page.addEventListener('click', onPageClick);
+      EM.page.addEventListener('input', onPageInput);
+      EM.page.addEventListener('change', onPageInput);
+      tiltInit(EM.page);
     }
     row.insertAdjacentElement('afterend', EM.host);
     embedHide();
@@ -1007,7 +1201,7 @@
     btn.type = 'button';
     btn.innerHTML = `<span style="display:inline-flex;width:16px;height:16px">${ICON_CHART}</span><span>Дневник++</span>`;
     btn.style.cssText = 'display:flex;align-items:center;gap:8px;margin:12px auto 0;height:36px;padding:0 22px;border-radius:8px;border:0;'
-      + 'background:var(--eds-primary,#4982DD);color:#fff;font-family:inherit;font-size:14px;font-weight:500;line-height:1;'
+      + 'background:var(--eds-primary,#4982DD);color:var(--eds-on,#fff);font-family:inherit;font-size:14px;font-weight:500;line-height:1;'
       + 'cursor:pointer;-webkit-tap-highlight-color:transparent;';
     btn.addEventListener('click', open);
     (label.parentElement || label).insertAdjacentElement('afterend', btn);
@@ -1128,6 +1322,7 @@
   // Показать текущую вкладку: статистика / домашние задания / настройки
   async function show() {
     checkUpdate(false); // тихо, не чаще раза в 6 часов
+    if (S.view !== 'settings' && TE.edit) endEdit(); // ушли из редактора темы — черновик не сохраняем
     if (S.view === 'settings') return renderSettings();
     const view = S.view;
     if (!S.base && currentToken()) {
@@ -1159,6 +1354,7 @@
   function close() {
     if (!V.open) return;
     V.open = false;
+    if (TE.edit) endEdit();
     pageHost.remove();
     V.hidden.forEach(h => { h.el.style.display = h.display; });
     V.hidden = [];
@@ -1273,10 +1469,13 @@
     }
     else if (act === 'hwday') { S.hw.day = t.dataset.day; renderHw(); }
     else if (act === 'hwweek') hwMoveWeek(Number(t.dataset.dir));
+    else if (/^t(heme|new|edit|base|glass|cancel|save|del|code|json|import)$/.test(act)) onThemeAct(act, t);
     else if (act === 'set') {
       SET[t.dataset.k] = t.dataset.v;
       saveSettings();
       applyTheme();
+      updateSeason();
+      if (t.dataset.k === 'tilt' && t.dataset.v === 'on') askGyro();
       placeLogo();
       colorMarks(true);
       if (t.dataset.k === 'vpn' && t.dataset.v === 'on') { vpnSave({ until: 0 }); checkVpn(true); }
@@ -1341,23 +1540,381 @@
     hwOut(body);
   }
 
+  // ---- Настройки: темы ----
+  const TE = { edit: null, src: null, auto: new Set() }; // редактор: черновик, какую тему меняем, цвета «подбирать сами»
+  const BUILTIN = {
+    light: { name: 'Светлая', colors: { bg: '#f0f2f5', paper: '#ffffff', text: '#252525', accent: '#4982dd', head: '#dce5f1' } },
+    dark: { name: 'Тёмная', colors: { bg: '#131313', paper: '#000000', text: '#e6e6e6', accent: '#3b3b3b', head: '#262626' } },
+    auto: { name: 'Как в системе', colors: { bg: 'linear-gradient(135deg, #f0f2f5 50%, #131313 50%)', paper: '#ffffff', text: '#252525', accent: '#4982dd', head: '#dce5f1' } },
+  };
+  const EFFECT_NAMES = { snow: 'Снег', leaves: 'Листья', petals: 'Лепестки', fireflies: 'Светлячки', stars: 'Звёзды' };
+  const EFFECT_ICON = { snow: '❄️', leaves: '🍂', petals: '🌸', fireflies: '✨', stars: '⭐' };
+  function themeCard(t, val) {
+    const c = t.colors;
+    const bg = t.bgImage ? `background:${cssImg(t.bgImage)} center/cover, ${c.bg}` : `background:${c.bg}`;
+    const fx = t.effect && EFFECT_ICON[t.effect] ? ` <small>${EFFECT_ICON[t.effect]}</small>` : '';
+    return `<button class="tcard ${SET.theme === val ? 'on' : ''}" data-act="theme" data-v="${esc(val)}" title="${esc(t.name)}">
+      <div class="tprev" style="${esc(bg)}"><i style="background:${c.head}"></i><div class="tp" style="background:${c.paper}"><i style="background:${c.text}"></i><i style="background:${c.accent}"></i></div></div>
+      <div class="tname">${esc(t.name)}${fx}</div></button>`;
+  }
+  const alphaOf = hex => (hex.length === 9 ? Math.round((1 - parseInt(hex.slice(7), 16) / 255) * 100) : 0);
+  function editorHtml() {
+    const e = TE.edit, c = e.colors;
+    const pick = (k, label, hint) => `<label class="trow"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="color" data-tk="c.${k}" value="${c[k].slice(0, 7)}"></label>`;
+    const sw = (act, cur, opts) => `<div class="seg">${opts.map(([v, t]) => `<button class="${cur === v ? 'on' : ''}" data-act="${act}" data-v="${v}">${t}</button>`).join('')}</div>`;
+    const fxOpts = [['', 'Как в настройках (по сезону)'], ['none', 'Без эффекта'], ...Object.entries(EFFECT_NAMES).map(([k, v]) => [k, `${EFFECT_ICON[k]} ${v}`])];
+    return `<div class="ted"><div class="shead">${TE.src ? 'Изменить тему' : 'Новая тема'} — видно сразу на сайте</div>
+      <label class="trow"><span>Название</span><input type="text" data-tk="name" maxlength="30" value="${esc(e.name)}"></label>
+      <div class="trow"><span>Основа<small>Как перекрашивать цвета сайта, которых нет ниже</small></span>${sw('tbase', e.base, [['dark', 'Тёмная'], ['light', 'Светлая']])}</div>
+      <div class="cgrid2">${pick('bg', 'Фон страницы')}${pick('paper', 'Карточки', 'Белые блоки сайта')}${pick('text', 'Текст')}${pick('accent', 'Акцент', 'Вместо синего: кнопки, меню')}
+        ${pick('onAccent', 'Текст на акценте')}${pick('link', 'Ссылки и значки')}${pick('head', 'Заголовки', 'Шапки таблиц и дней')}${pick('today', 'Сегодня', 'Подсветка текущего дня')}</div>
+      <label class="trow"><span>Прозрачность карточек<small>Чтобы было видно фон-картинку</small></span><input type="range" min="0" max="80" step="5" data-tk="alpha" value="${alphaOf(c.paper)}"></label>
+      <div class="trow"><span>Матовое стекло<small>Размытие под карточками</small></span>${sw('tglass', e.glass ? 'on' : 'off', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
+      <label class="trow"><span>Эффект</span><select data-tk="effect">${fxOpts.map(([v, t]) => `<option value="${v}" ${e.effect === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label class="trow"><span>Шрифт<small>Название с fonts.google.com, например Nunito</small></span><input type="text" data-tk="font" maxlength="40" placeholder="как на сайте" value="${esc(e.font || '')}"></label>
+      <label class="trow"><span>Фон-картинка<small>Ссылка https://… или CSS-градиент</small></span><input type="text" data-tk="bgImage" placeholder="нет" value="${esc(e.bgImage || '')}"></label>
+      <div class="tbtns"><button class="btn sm" data-act="tsave">Сохранить</button><button class="btn sm ghost" data-act="tcancel">Отмена</button>
+        <button class="btn sm ghost" data-act="tcode" data-draft="1">Скопировать код</button><button class="btn sm ghost" data-act="tjson">JSON для themes.json</button>
+        ${TE.src ? '<button class="btn sm danger" data-act="tdel">Удалить</button>' : ''}</div></div>`;
+  }
   function renderSettings() {
     const seg = (k, opts) => `<div class="seg">${opts.map(([v, t]) => `<button class="${SET[k] === v ? 'on' : ''}" data-act="set" data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div>`;
+    const pre = presets(), mine = myThemes();
+    const cur = /^[pm]:/.test(SET.theme) ? SET.theme[0] : '';
+    const builtin = Object.entries(BUILTIN).map(([k, t]) => themeCard(t, k)).join('');
+    const tc = lsGet(PRESETS_KEY, {});
     setPage(shell(`
+      <div class="section"><div class="shead">Тема</div>
+        <div class="tgrid">${builtin}</div>
+        <div class="tsub">Темы автора</div>
+        ${pre.length ? `<div class="tgrid">${pre.map(t => themeCard(t, 'p:' + t.id)).join('')}</div>` : `<div class="note">${tc.at ? 'Пока нет.' : 'Загружаются…'}</div>`}
+        ${mine.length ? `<div class="tsub">Мои темы</div><div class="tgrid">${mine.map(t => themeCard(t, 'm:' + t.id)).join('')}</div>` : ''}
+        ${TE.edit ? editorHtml() : `<div class="tbtns"><button class="btn sm" data-act="tnew">＋ Создать тему</button><button class="btn sm ghost" data-act="timport">Вставить код темы</button>
+          ${cur ? `<button class="btn sm ghost" data-act="tedit">${cur === 'm' ? 'Изменить тему' : 'Изменить копию'}</button><button class="btn sm ghost" data-act="tcode">Скопировать код</button>` : ''}</div>`}
+      </div>
       <div class="section"><div class="shead">Оформление</div>
-        <div class="set"><div class="grow">Тема<span class="lbl">Тёмная тема меняет весь сайт дневника: белое — чёрное, синее — серое</span></div>
-          ${seg('theme', [['light', 'Светлая'], ['dark', 'Тёмная'], ['auto', 'Как в системе']])}</div>
         <div class="set"><div class="grow">Логотип<span class="lbl">«Электронный Недодневник» вместо логотипа сайта</span></div>
           ${seg('logo', [['custom', 'Свой'], ['site', 'Как на сайте']])}</div>
         <div class="set"><div class="grow">Цветные отметки<span class="lbl">Ячейка с отметкой в дневнике: 10 — зелёная, ниже — желтее, 1 — алая</span></div>
           ${seg('marks', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
-        <div class="set"><div class="grow">Эффекты<span class="lbl">Анимации, паутина и карта отметок появляются с анимацией, конфетти, блеск на десятках</span></div>
+        <div class="set"><div class="grow">Эффекты<span class="lbl">Анимации, конфетти, блеск на десятках. Выключает и всё ниже</span></div>
           ${seg('fx', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
+        <div class="set"><div class="grow">Сезонные эффекты<span class="lbl">По сезону: зимой снег (и гирлянда на Новый год), весной лепестки, летом светлячки, осенью листья</span></div>
+          ${seg('season', [['auto', 'По сезону'], ['snow', 'Снег'], ['leaves', 'Листья'], ['petals', 'Лепестки'], ['fireflies', 'Светлячки'], ['off', 'Выкл']])}</div>
+        <div class="set"><div class="grow">3D-наклон карточек<span class="lbl">Карточки наклоняются за мышкой, на телефоне — когда наклоняете телефон</span></div>
+          ${seg('tilt', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
         <div class="set"><div class="grow">Предупреждать о VPN<span class="lbl">Окошко, если интернет идёт не из Беларуси (проверка через geojs.io)</span></div>
           ${seg('vpn', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       </div>
       <div class="section"><div class="shead">Обновления</div>${updateRow()}</div>
-      <p class="note">Дневник++ ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
+      <p class="note">Дневник++ ${VERSION}. Настройки и свои темы хранятся только в этом браузере — чтобы перенести тему, скопируйте её код.</p>`));
+    loadPresets(false);
+  }
+
+  // Темы автора: themes.json на GitHub (не чаще раза в 10 минут)
+  let presetsBusy = false;
+  async function loadPresets(force) {
+    const c = lsGet(PRESETS_KEY, {});
+    if (presetsBusy || (!force && c.at && Date.now() - c.at < 10 * 60e3)) return;
+    presetsBusy = true;
+    try {
+      const r = await fetch(THEMES_URL, { cache: 'no-store', credentials: 'omit' });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      const list = (Array.isArray(j) ? j : j.themes || []).slice(0, 60);
+      const changed = JSON.stringify(list) !== JSON.stringify(c.list || []);
+      lsSet(PRESETS_KEY, { at: Date.now(), list });
+      if (changed) {
+        applyTheme();
+        if (V.open && S.view === 'settings') renderSettings();
+      }
+    } catch (e) { if (!c.at) lsSet(PRESETS_KEY, { at: Date.now() - 9 * 60e3, list: c.list || [] }); } // повторим через минуту
+    presetsBusy = false;
+  }
+
+  // Код темы: «EDT1:» + base64 от JSON — чтобы перенести на телефон или поделиться
+  const plainTheme = t => {
+    const o = { id: t.id, name: t.name, base: t.base, colors: { ...t.colors } };
+    if (t.effect) o.effect = t.effect;
+    if (t.font) o.font = t.font;
+    if (t.bgImage) o.bgImage = t.bgImage;
+    if (t.glass) o.glass = true;
+    return o;
+  };
+  const encodeTheme = t => { const o = plainTheme(t); delete o.id; return 'EDT1:' + btoa(unescape(encodeURIComponent(JSON.stringify(o)))); };
+  function decodeTheme(s) {
+    s = String(s || '').trim();
+    try {
+      const j = s[0] === '{' ? JSON.parse(s) : JSON.parse(decodeURIComponent(escape(atob(s.replace(/^EDT1:/, '').replace(/\s+/g, ''))))); 
+      return normTheme(j, 'm' + Date.now().toString(36));
+    } catch (e) { return null; }
+  }
+  function toast(msg) {
+    if (!page) return;
+    const old = page.parentNode.querySelector('.toast');
+    if (old) old.remove();
+    const d = document.createElement('div');
+    d.className = 'toast';
+    d.textContent = msg;
+    page.parentNode.appendChild(d);
+    setTimeout(() => d.remove(), 2200);
+  }
+  function copyText(text, msg) {
+    const fb = () => window.prompt('Скопируйте:', text);
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast(msg), fb);
+    else fb();
+  }
+  const saveMine = list => lsSet(MINE_KEY, list.map(plainTheme));
+  function startEdit(base, src) {
+    const t = normTheme(JSON.parse(JSON.stringify(base)), src ? base.id : 'm' + Date.now().toString(36));
+    TE.edit = plainTheme(t);
+    TE.edit.effect = t.effect;
+    TE.src = src;
+    TE.auto = new Set(src ? [] : ['link', 'onAccent']);
+    DRAFT = t;
+    applyTheme();
+    updateSeason();
+    renderSettings();
+  }
+  function endEdit() { TE.edit = null; TE.src = null; DRAFT = null; applyTheme(); updateSeason(); }
+  let pvTimer = 0;
+  function previewDraft() {
+    clearTimeout(pvTimer);
+    pvTimer = setTimeout(() => {
+      if (!TE.edit) return;
+      for (const k of TE.auto) delete TE.edit.colors[k]; // ссылки и текст на акценте подбираем под акцент, пока их не трогали
+      DRAFT = normTheme(TE.edit, TE.edit.id);
+      for (const k of TE.auto) {
+        TE.edit.colors[k] = DRAFT.colors[k];
+        const inp = page && page.querySelector(`[data-tk="c.${k}"]`);
+        if (inp) inp.value = DRAFT.colors[k].slice(0, 7);
+      }
+      applyTheme();
+      updateSeason();
+    }, 50);
+  }
+  function onPageInput(e) {
+    const el = e.target, k = el.dataset && el.dataset.tk;
+    if (!k || !TE.edit) return;
+    const ed = TE.edit;
+    if (k.startsWith('c.')) {
+      const ck = k.slice(2);
+      TE.auto.delete(ck);
+      ed.colors[ck] = ck === 'paper' ? el.value + ed.colors.paper.slice(7) : el.value;
+    } else if (k === 'alpha') {
+      const a = Number(el.value);
+      ed.colors.paper = ed.colors.paper.slice(0, 7) + (a ? hex2(255 * (1 - a / 100)) : '');
+    } else ed[k] = el.value;
+    previewDraft();
+  }
+  function onThemeAct(act, t) {
+    if (act === 'theme') { if (TE.edit) endEdit(); SET.theme = t.dataset.v; saveSettings(); applyTheme(); updateSeason(); colorMarks(true); renderSettings(); }
+    else if (act === 'tnew') startEdit(theme() ? { ...theme(), name: 'Моя тема' } : normTheme({ base: isDark() ? 'dark' : 'light', name: 'Моя тема', colors: { ...BUILTIN[isDark() ? 'dark' : 'light'].colors } }), null);
+    else if (act === 'tedit') { const c = theme(); if (c) startEdit(SET.theme[0] === 'm' ? c : { ...c, name: (c.name + ' (копия)').slice(0, 30) }, SET.theme[0] === 'm' ? SET.theme : null); }
+    else if (act === 'tbase') { TE.edit.base = t.dataset.v; previewDraft(); renderSettings(); }
+    else if (act === 'tglass') { TE.edit.glass = t.dataset.v === 'on'; previewDraft(); renderSettings(); }
+    else if (act === 'tcancel') { endEdit(); renderSettings(); }
+    else if (act === 'tsave') {
+      const nt = normTheme(TE.edit, TE.edit.id);
+      const list = myThemes().filter(x => x.id !== nt.id);
+      list.push(nt);
+      saveMine(list);
+      SET.theme = 'm:' + nt.id; saveSettings();
+      endEdit(); renderSettings(); toast('Тема сохранена');
+    }
+    else if (act === 'tdel') {
+      if (!window.confirm(`Удалить тему «${TE.edit.name}»?`)) return;
+      const id = TE.edit.id, base = TE.edit.base;
+      saveMine(myThemes().filter(x => x.id !== id));
+      if (SET.theme === 'm:' + id) { SET.theme = base; saveSettings(); }
+      endEdit(); renderSettings();
+    }
+    else if (act === 'tcode') { const c = t.dataset.draft ? normTheme(TE.edit, TE.edit.id) : theme(); if (c) copyText(encodeTheme(c), 'Код темы скопирован'); }
+    else if (act === 'tjson') { const o = plainTheme(normTheme(TE.edit, TE.edit.id)); o.id = (o.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || o.id).slice(0, 32); copyText(JSON.stringify(o, null, 2), 'JSON скопирован — вставьте его в themes.json'); }
+    else if (act === 'timport') {
+      const s = window.prompt('Вставьте код темы (начинается с EDT1:)');
+      if (!s) return;
+      const nt = decodeTheme(s);
+      if (!nt) { window.alert('Это не похоже на код темы.'); return; }
+      saveMine([...myThemes(), nt]);
+      SET.theme = 'm:' + nt.id; saveSettings();
+      applyTheme(); updateSeason(); renderSettings(); toast(`Тема «${nt.name}» добавлена`);
+    }
+  }
+
+  // ---- Сезонные эффекты: снег, листья, лепестки, светлячки, звёзды + гирлянда на Новый год ----
+  // Один холст поверх страницы, клики проходят сквозь него. Выключается вместе с «Эффектами» и при «уменьшить движение».
+  function seasonNow() { const m = new Date().getMonth(); return m === 11 || m <= 1 ? 'snow' : m <= 4 ? 'petals' : m <= 7 ? 'fireflies' : 'leaves'; }
+  function isNewYear() { const d = new Date(), m = d.getMonth(), n = d.getDate(); return (m === 11 && n >= 15) || (m === 0 && n <= 14); }
+  function effectKind() {
+    if (!fxOn() || SET.season === 'off') return '';
+    const T = theme();
+    if (T && T.effect === 'none') return '';
+    if (T && T.effect) return T.effect;
+    return SET.season === 'auto' ? seasonNow() : EFFECT_NAMES[SET.season] ? SET.season : '';
+  }
+  const SF = { want: '', kind: '', cv: null, ctx: null, P: [], raf: 0, W: 0, H: 0, dpr: 1, last: 0, t: 0, garland: false, spr: {} };
+  function glowSprite(color) {
+    if (SF.spr[color]) return SF.spr[color];
+    const c = document.createElement('canvas'); c.width = c.height = 48;
+    const x = c.getContext('2d'), g = x.createRadialGradient(24, 24, 0, 24, 24, 24);
+    g.addColorStop(0, color); g.addColorStop(.25, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(0, 0, 48, 48);
+    return (SF.spr[color] = c);
+  }
+  const LEAF_C = ['#e8743b', '#d9481c', '#f2a516', '#c0392b', '#b5651d'];
+  const PETAL_C = ['#ffc0d9', '#ffb3c8', '#ffd6e5', '#f8a5c2'];
+  const BULB_C = ['#ff4d4d', '#ffd93d', '#4dd2ff', '#6bff8f', '#ff7bf2'];
+  function mkP(init) {
+    const r = Math.random, k = SF.kind, W = SF.W, H = SF.H;
+    const p = { x: r() * W, y: init ? r() * H : -20, ph: r() * 6.28 };
+    if (k === 'snow') { p.s = 1 + r() * 2.6; p.vy = 16 + p.s * 13; p.sw = 8 + r() * 18; p.a = .45 + r() * .5; }
+    else if (k === 'leaves' || k === 'petals') {
+      p.s = k === 'leaves' ? 6 + r() * 6 : 4 + r() * 4; p.vy = 22 + r() * 28; p.sw = 25 + r() * 40; p.rot = r() * 6.28; p.vr = (r() - .5) * 2.4;
+      const C = k === 'leaves' ? LEAF_C : PETAL_C; p.c = C[Math.floor(r() * C.length)];
+    } else if (k === 'fireflies') { p.y = r() * H; p.vx = (r() - .5) * 20; p.vy = (r() - .5) * 20; p.s = 9 + r() * 7; p.tw = 1 + r() * 2; }
+    else { p.y = r() * H; p.s = .6 + r() * 1.4; p.tw = .6 + r() * 1.6; }
+    return p;
+  }
+  function sizeSeason() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    SF.W = window.innerWidth; SF.H = window.innerHeight; SF.dpr = dpr;
+    SF.cv.width = SF.W * dpr; SF.cv.height = SF.H * dpr;
+    SF.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const area = SF.W * SF.H, k = SF.kind;
+    const n = k === 'snow' ? Math.min(90, area / 15000) : k === 'leaves' ? Math.min(20, area / 50000) : k === 'petals' ? Math.min(30, area / 35000)
+      : k === 'fireflies' ? Math.min(26, area / 40000) : k === 'stars' ? Math.min(120, area / 9000) : 0;
+    while (SF.P.length < n) SF.P.push(mkP(true));
+    SF.P.length = Math.round(n);
+  }
+  function drawGarland(ctx, t) {
+    const W = SF.W, span = Math.max(120, Math.min(200, W / 6)), step = 30, sag = 12;
+    ctx.lineWidth = 1.4; ctx.strokeStyle = isDark() ? 'rgba(150,170,150,.55)' : 'rgba(40,60,40,.6)';
+    ctx.beginPath();
+    for (let x = 0; x <= W; x += 4) { const f = (x % span) / span; const y = 2 + sag * Math.sin(Math.PI * f); x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+    ctx.stroke();
+    let i = 0;
+    for (let x = step / 2; x < W; x += step, i++) {
+      const f = (x % span) / span, y = 2 + sag * Math.sin(Math.PI * f) + 5;
+      const c = BULB_C[i % BULB_C.length], on = .35 + .65 * Math.max(0, Math.sin(t * 1.8 + i * 1.7));
+      ctx.globalAlpha = on * .9; ctx.drawImage(glowSprite(c), x - 14, y - 14, 28, 28);
+      ctx.globalAlpha = .5 + on * .5; ctx.fillStyle = c; ctx.beginPath(); ctx.ellipse(x, y, 3, 4.2, 0, 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  function seasonFrame(now) {
+    SF.raf = 0;
+    if (!SF.cv || !SF.cv.isConnected) return;
+    const touch = window.matchMedia && window.matchMedia('(hover: none)').matches;
+    if (touch && now - SF.last < 30) { SF.raf = requestAnimationFrame(seasonFrame); return; } // на телефоне ~30 кадров, бережём батарею
+    const dt = Math.min(.05, (now - (SF.last || now)) / 1000);
+    SF.last = now; SF.t += dt;
+    const ctx = SF.ctx, W = SF.W, H = SF.H, t = SF.t, k = SF.kind, dark = isDark();
+    ctx.clearRect(0, 0, W, H);
+    for (const p of SF.P) {
+      if (k === 'snow') {
+        p.y += p.vy * dt; p.x += Math.cos(t * .9 + p.ph) * p.sw * dt;
+        ctx.globalAlpha = p.a; ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.s, 0, 7); ctx.fill();
+        if (!dark) { ctx.globalAlpha = p.a * .5; ctx.strokeStyle = '#7d9cc4'; ctx.lineWidth = .7; ctx.stroke(); }
+      } else if (k === 'leaves' || k === 'petals') {
+        p.y += p.vy * dt; p.x += Math.sin(t * 1.1 + p.ph) * p.sw * dt; p.rot += p.vr * dt;
+        ctx.globalAlpha = .85; ctx.fillStyle = p.c;
+        ctx.beginPath(); ctx.ellipse(p.x, p.y, p.s, p.s * (k === 'leaves' ? .5 : .62) * Math.abs(Math.cos(t * 1.3 + p.ph)) + .8, p.rot, 0, 7); ctx.fill();
+      } else if (k === 'fireflies') {
+        p.vx += (Math.random() - .5) * 40 * dt; p.vy += (Math.random() - .5) * 40 * dt;
+        p.vx = Math.max(-25, Math.min(25, p.vx)); p.vy = Math.max(-25, Math.min(25, p.vy));
+        p.x = (p.x + p.vx * dt + W) % W; p.y = (p.y + p.vy * dt + H) % H;
+        ctx.globalAlpha = .25 + .75 * (Math.sin(t * p.tw + p.ph) + 1) / 2;
+        ctx.drawImage(glowSprite(dark ? '#d8ff6a' : '#f0a800'), p.x - p.s, p.y - p.s, p.s * 2, p.s * 2);
+      } else if (k === 'stars') {
+        ctx.globalAlpha = .2 + .8 * (Math.sin(t * p.tw + p.ph) + 1) / 2; ctx.fillStyle = dark ? '#fff' : '#8a9bb5';
+        ctx.beginPath(); ctx.arc(p.x, p.y, p.s, 0, 7); ctx.fill();
+      }
+      if (p.y > H + 20) Object.assign(p, mkP(false));
+      if (p.x < -30) p.x = W + 20; else if (p.x > W + 30) p.x = -20;
+    }
+    ctx.globalAlpha = 1;
+    if (SF.garland) drawGarland(ctx, t);
+    SF.raf = requestAnimationFrame(seasonFrame);
+  }
+  function stopSeason() {
+    if (SF.raf) cancelAnimationFrame(SF.raf);
+    SF.raf = 0;
+    if (SF.cv) SF.cv.remove();
+    SF.cv = null; SF.P = [];
+  }
+  function updateSeason() {
+    const kind = effectKind(), garland = kind === 'snow' && isNewYear(), want = kind + (garland ? '+g' : '');
+    if (!document.body) return;
+    if (want === SF.want && (!want || (SF.cv && SF.cv.isConnected))) {
+      if (SF.cv && SF.cv.nextSibling) document.body.appendChild(SF.cv); // всегда поверх (и поверх нашего окна на телефоне)
+      if (SF.cv && !SF.raf) SF.raf = requestAnimationFrame(seasonFrame);
+      return;
+    }
+    stopSeason();
+    SF.want = want; SF.kind = kind; SF.garland = garland;
+    if (!want) return;
+    SF.cv = document.createElement('canvas');
+    SF.cv.id = 'ediary-stats-season';
+    SF.cv.setAttribute('aria-hidden', 'true');
+    SF.cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:2147483647;';
+    SF.ctx = SF.cv.getContext('2d');
+    document.body.appendChild(SF.cv);
+    sizeSeason();
+    SF.last = 0;
+    SF.raf = requestAnimationFrame(seasonFrame);
+  }
+  window.addEventListener('resize', () => { if (SF.cv) sizeSeason(); });
+
+  // ---- 3D-наклон карточек: за мышкой, на телефоне — по наклону телефона ----
+  const tiltOn = () => fxOn() && SET.tilt !== 'off';
+  const TILT_SEL = '.kpi, .subj, .tcard';
+  let tiltEl = null;
+  function tiltReset(el) { if (el) { el.style.transform = ''; el.classList.remove('tilt'); } }
+  function tiltSet(el, rx, ry, sc) {
+    el.classList.add('tilt');
+    el.style.animation = 'none';
+    el.style.transform = `perspective(800px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)${sc ? ' scale(1.02)' : ''}`;
+    el.style.setProperty('--gx', (50 + ry * 6).toFixed(1) + '%');
+    el.style.setProperty('--gy', (50 - rx * 6).toFixed(1) + '%');
+  }
+  function tiltMove(e) {
+    if (e.pointerType === 'touch' || !tiltOn()) return;
+    const el = e.target.closest ? e.target.closest(TILT_SEL) : null;
+    if (el !== tiltEl) { tiltReset(tiltEl); tiltEl = el; }
+    if (!el) return;
+    const r = el.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+    const k = r.width > 320 ? 5 : 9; // большие карточки — меньше
+    tiltSet(el, (.5 - y) * k, (x - .5) * k * 1.2, true);
+  }
+  function tiltInit(root) {
+    root.addEventListener('pointermove', tiltMove);
+    root.addEventListener('pointerleave', () => { tiltReset(tiltEl); tiltEl = null; });
+  }
+  const GY = { on: false, b0: null, g0: null, b: 0, g: 0, raf: 0 };
+  function gyroStart() {
+    if (GY.on || !('DeviceOrientationEvent' in window) || !(window.matchMedia && window.matchMedia('(hover: none)').matches)) return;
+    GY.on = true;
+    window.addEventListener('deviceorientation', e => {
+      if (e.beta == null || e.gamma == null) return;
+      if (GY.b0 == null) { GY.b0 = e.beta; GY.g0 = e.gamma; }
+      GY.b0 += (e.beta - GY.b0) * .03; GY.g0 += (e.gamma - GY.g0) * .03; // «ровно» — как телефон обычно держат
+      GY.b = e.beta - GY.b0; GY.g = e.gamma - GY.g0;
+      if (!GY.raf) GY.raf = requestAnimationFrame(gyroApply);
+    }, { passive: true });
+  }
+  function gyroApply() {
+    GY.raf = 0;
+    if (!V.open || !page || !tiltOn()) return;
+    const cl = v => Math.max(-8, Math.min(8, v));
+    const rx = cl(-GY.b * .5), ry = cl(GY.g * .5);
+    for (const el of page.querySelectorAll('.kpi, .subj')) tiltSet(el, rx, ry, false);
+  }
+  function askGyro() { // iPhone спрашивает разрешение — только по нажатию
+    const D = window.DeviceOrientationEvent;
+    if (D && typeof D.requestPermission === 'function') D.requestPermission().then(r => { if (r === 'granted') gyroStart(); }).catch(() => {});
+    else gyroStart();
   }
 
   function spark(series) {
@@ -1570,7 +2127,9 @@
 
   // ---- Отсчёт до каникул ----
   const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many; };
+  const CD = { party: false }, FX_KEY = 'ediary-stats-fx';
   function countdownHtml() {
+    CD.party = false;
     const acts = S.actsV;
     if (!acts || !acts.length) return '';
     const now = Date.now(), sod = new Date(); sod.setHours(0, 0, 0, 0);
@@ -1591,11 +2150,15 @@
     const target = next ? next.start_date : q.end_date + 864e5;
     const n = days(target);
     const pct = q ? Math.min(100, Math.max(0, (now - q.start_date) / (q.end_date + 864e5 - q.start_date) * 100)) : 0;
+    CD.party = !!next && n <= 1;
+    if (CD.party) return `<span>🥳 ${n ? 'Завтра каникулы!' : 'Каникулы начинаются!'}</span>`;
     return `<span>${emo} До ${next ? 'каникул' : 'конца четверти'} ${n} ${plural(n, 'день', 'дня', 'дней')}</span>${q ? `<i class="cdbar" title="${Math.round(pct)}% четверти позади"><b style="width:${pct.toFixed(1)}%"></b></i>` : ''}`;
   }
   function updateCountdown() {
     const el = page && page.querySelector('.banner .cd');
     if (el) el.innerHTML = countdownHtml();
+    const today = new Date().toDateString();
+    if (CD.party && el && lsGet(FX_KEY, {}).party !== today) { lsSet(FX_KEY, { party: today }); setTimeout(confetti, 700); } // последний день перед каникулами — конфетти (раз в день)
   }
 
   // ---- Калькулятор отметок ----
@@ -1722,6 +2285,8 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
   else mount();
   setTimeout(() => checkVpn(false), 2500); // после загрузки страницы
+  setTimeout(() => loadPresets(false), 3000); // темы автора
+  if (SET.tilt !== 'off') gyroStart();
 
   // Сайт — SPA: страница перерисовывается без перезагрузки. Следим, чтобы кнопки не пропадали.
   let queued = false;
@@ -1741,6 +2306,7 @@
     placeHwTab();
     colorMarks();
     seedSeen();
+    updateSeason();
     if (EM.open) {
       if (!EM.btn.isConnected || !EM.row.isConnected) embedExit(); // сайт перерисовал страницу
       else embedHide(); // новые элементы под кнопками — тоже прячем
