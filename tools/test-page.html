@@ -1,0 +1,11 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<style>@font-face{font-family:'Inter Variable';font-weight:100 900;src:url(inter-cyrillic-wght-normal-CMZtQduZ.woff2) format('woff2')}
+@font-face{font-family:'Unbounded Variable';font-weight:100 900;src:url(unbounded-cyrillic-wght-normal-C627f1f8.woff2) format('woff2')}
+body{margin:0;background:#F0F2F5;font-family:'Inter Variable'}
+.MuiContainer-root{padding:10px 16px}</style>
+<script src="fixtures.js"></script>
+<script>window.fetch=async(url)=>{const k=url.replace(/^https?:\/\/[^/]+/,'');const b=FX[k]??(k.includes('/lessons?')?[]:null);return{ok:b!==null,status:b!==null?200:404,json:async()=>b}};XMLHttpRequest.prototype.send=function(){};</script>
+<script src="../ediary-stats.user.js"></script></head>
+<body><div><header class="MuiAppBar-root"></header><div class="MuiContainer-root"><div>Электронный дневник обучающегося 7 «А» класса, Тестовый Ученик</div></div></div>
+<script>const x=new XMLHttpRequest();x.open('GET',APPURL);x.setRequestHeader('Authorization','t');x.send();
+addEventListener('load',()=>setTimeout(()=>document.getElementById('ediary-stats').shadowRoot.querySelector('.fab').click(),400));</script></body></html>

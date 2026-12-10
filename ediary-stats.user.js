@@ -1,0 +1,1098 @@
+// ==UserScript==
+// @name         Статистика дневника
+// @namespace    ediary-stats
+// @version      1.6.0
+// @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
+// @match        https://diary.e-schools.by/*
+// @run-at       document-start
+// @inject-into  page
+// @grant        none
+// @homepageURL  https://github.com/aalexmeup/ediary-stats
+// @updateURL    https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js
+// @downloadURL  https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js
+// ==/UserScript==
+
+(function () {
+  'use strict';
+  if (window.__ediaryStats) return;
+  window.__ediaryStats = true;
+
+  const VERSION = '1.6.0';
+
+  // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
+  const SET_KEY = 'ediary-stats-settings';
+  const SET = { theme: 'light', logo: 'custom' }; // theme: light | dark | auto; logo: custom | site
+  try { Object.assign(SET, JSON.parse(localStorage.getItem(SET_KEY) || '{}')); } catch (e) { /* нет хранилища — значения по умолчанию */ }
+  function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(SET)); } catch (e) { /* не сохранится, но работает */ } }
+
+  // Тёмная тема для всего сайта: перекрашиваем CSS-правила самого сайта.
+  // Белое → чёрное, светло-серое/голубоватое → тёмно-серое, синий акцент → серый, текст → светлый.
+  // Цветные отметки (зелёные, красные…) не трогаем. Исходные значения запоминаем, чтобы вернуть светлую тему.
+  const THEME_CSS = `html.eds-dark { color-scheme: dark; background: #131313; --eds-primary: #3b3b3b; }`;
+  const RC = { on: false, done: new Set(), orig: new WeakMap() };
+
+  function parseColor(s) {
+    s = s.toLowerCase();
+    if (s === 'white') return [255, 255, 255, 1];
+    if (s === 'black') return [0, 0, 0, 1];
+    if (s[0] === '#') {
+      let h = s.slice(1);
+      if (h.length === 3 || h.length === 4) h = [...h].map(c => c + c).join('');
+      if (h.length !== 6 && h.length !== 8) return null;
+      const n = i => parseInt(h.slice(i, i + 2), 16);
+      return [n(0), n(2), n(4), h.length === 8 ? n(6) / 255 : 1];
+    }
+    const p = s.replace(/^rgba?\(|\)$/g, '').split(/[\s,/]+/).filter(Boolean);
+    if (p.length < 3 || p.slice(0, 3).some(x => x.includes('%') || Number.isNaN(parseFloat(x)))) return null;
+    const a = p[3] == null ? 1 : p[3].endsWith('%') ? parseFloat(p[3]) / 100 : parseFloat(p[3]);
+    return [parseFloat(p[0]), parseFloat(p[1]), parseFloat(p[2]), a];
+  }
+  const toCss = ([r, g, b, a]) => (a < 1 ? `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${+a.toFixed(3)})` : `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`);
+  function toHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+    if (!d) return [0, 0, l];
+    const s = d / (1 - Math.abs(2 * l - 1));
+    const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [(h * 60 + 360) % 360, s, l];
+  }
+  function fromHsl(h, s, l, a) {
+    const c = (1 - Math.abs(2 * l - 1)) * s, x = c * (1 - Math.abs(((h / 60) % 2) - 1)), m = l - c / 2;
+    const [r, g, b] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+    return [(r + m) * 255, (g + m) * 255, (b + m) * 255, a];
+  }
+  function darkColor(c, role) {
+    const [h, s, l] = toHsl(c[0], c[1], c[2]);
+    const gray = v => { const x = Math.max(0, Math.min(1, v)) * 255; return [x, x, x, c[3]]; };
+    if (role === 'bg' && c[3] < 1 && l < .25) return c; // затемняющие подложки (под окнами) оставляем
+    if (h >= 195 && h <= 245 && s > .3 && l > .2 && l < .8) { // синий акцент сайта → серый
+      return role === 'text' ? gray(.75) : role === 'border' ? gray(.3) : gray(.23 + (l - .58) * .4);
+    }
+    if (s < .3 || l > .85) { // белые, серые, бледные фоны и тёмный текст
+      if (role === 'text') return gray(l > .9 ? .95 : 1 - l * .9);
+      if (role === 'border') return gray((1 - l) * 1.5 + .03);
+      return gray((1 - l) * 1.5);
+    }
+    if (role === 'text' && l < .4) return fromHsl(h, s, .65, c[3]); // тёмный цветной текст — светлее
+    return c;
+  }
+  function colorRole(name) {
+    if (name.startsWith('--')) return /text|contrast|foreground/i.test(name) ? 'text' : /border|divider|outline/i.test(name) ? 'border' : 'bg';
+    if (name === 'color' || name === 'fill' || name === 'stroke' || name === 'caret-color' || name === '-webkit-text-fill-color' || name.startsWith('text-decoration')) return 'text';
+    if (/^(border|outline|column-rule)/.test(name)) return 'border';
+    if (name.startsWith('background')) return 'bg';
+    return null;
+  }
+  const COLOR_RE = /#[0-9a-f]{3,8}\b|rgba?\([^)]*\)|\b(?:white|black)\b/gi;
+
+  function recolorRule(rule) {
+    if (!rule) return;
+    if (rule.style && !RC.done.has(rule)) {
+      const st = rule.style, saved = [];
+      for (let i = 0; i < st.length; i++) {
+        const name = st[i], role = colorRole(name);
+        if (!role) continue;
+        const v = st.getPropertyValue(name);
+        const nv = v.replace(COLOR_RE, m => { const c = parseColor(m); return c ? toCss(darkColor(c, role)) : m; });
+        if (nv !== v) saved.push([name, v, st.getPropertyPriority(name), nv]);
+      }
+      for (const [name, , prio, nv] of saved) st.setProperty(name, nv, prio);
+      RC.orig.set(rule, saved);
+      RC.done.add(rule);
+    }
+    if (rule.cssRules) for (const r of rule.cssRules) recolorRule(r); // @media, @supports, вложенные
+  }
+  function recolorAll() {
+    for (const sh of document.styleSheets) {
+      if (sh.ownerNode && sh.ownerNode.id === 'ediary-stats-theme') continue; // свои тёмные стили не перекрашиваем
+      let rules;
+      try { rules = sh.cssRules; } catch (e) { continue; } // чужой домен — не читается
+      for (const r of rules) recolorRule(r);
+    }
+  }
+  function restoreAll() {
+    for (const r of RC.done) for (const [name, v, prio] of RC.orig.get(r) || []) { try { r.style.setProperty(name, v, prio); } catch (e) { /* правило удалено */ } }
+    RC.done.clear();
+  }
+  // Сайт (MUI/emotion) добавляет стили через insertRule — перекрашиваем их сразу
+  const xInsertRule = CSSStyleSheet.prototype.insertRule;
+  CSSStyleSheet.prototype.insertRule = function () {
+    const i = xInsertRule.apply(this, arguments);
+    if (RC.on) { try { recolorRule(this.cssRules[i]); } catch (e) { /* не страшно */ } }
+    return i;
+  };
+
+  const darkMQ = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  const isDark = () => SET.theme === 'dark' || (SET.theme === 'auto' && !!darkMQ && darkMQ.matches);
+  const ROOTS = []; // наши Shadow DOM — им включаем свою тёмную палитру
+  function applyTheme() {
+    let st = document.getElementById('ediary-stats-theme');
+    if (!st || !st.isConnected) {
+      st = document.createElement('style');
+      st.id = 'ediary-stats-theme';
+      st.textContent = THEME_CSS;
+      (document.head || document.documentElement).appendChild(st);
+    }
+    const dark = isDark();
+    if (dark) recolorAll(); // уже перекрашенные правила пропускаются, так что это дёшево
+    else if (RC.on) restoreAll();
+    RC.on = dark;
+    if (document.documentElement.classList.contains('eds-dark') !== dark) document.documentElement.classList.toggle('eds-dark', dark);
+    ROOTS.forEach(r => r.classList.toggle('dark', dark));
+  }
+  applyTheme();
+  if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', applyTheme);
+  document.addEventListener('DOMContentLoaded', applyTheme);
+  document.addEventListener('load', e => { if (e.target && e.target.tagName === 'LINK') applyTheme(); }, true); // загрузился CSS-файл
+
+  // ---------- 1. Перехват токена и id ученика из запросов самого сайта ----------
+  const S = { token: null, base: null, data: null, loading: null, quarter: 'auto', sort: 'name', view: 'stats', cache: null, hw: null, prog: 0 };
+  const API = '/api/v1/education/diary';
+  const RE_BASE = /\/api\/v1\/education\/diary\/schools\/([\w-]+)\/classes\/([\w-]+)\/students\/([\w-]+)\//;
+
+  const xOpen = XMLHttpRequest.prototype.open;
+  const xHeader = XMLHttpRequest.prototype.setRequestHeader;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    const m = RE_BASE.exec(String(url));
+    if (m) {
+      const base = `${API}/schools/${m[1]}/classes/${m[2]}/students/${m[3]}`;
+      if (S.base && S.base !== base) S.data = null; // сменили ребёнка — сбросить кэш
+      S.base = base;
+      updateFab();
+    }
+    return xOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+    if (/^authorization$/i.test(name) && value && value !== 'null') { S.token = value; updateFab(); }
+    return xHeader.apply(this, arguments);
+  };
+
+  // Сайт хранит свежий токен в localStorage и обновляет его раз в минуту — берём оттуда, если есть
+  function currentToken() {
+    try {
+      const t = JSON.parse(localStorage.getItem('e-school-auth-diary') || 'null');
+      if (t && t.authToken) return t.authToken;
+    } catch (e) { /* нет доступа к хранилищу */ }
+    return S.token;
+  }
+
+  async function api(path) {
+    const r = await fetch(path, { headers: { Authorization: currentToken(), Accept: 'application/json' }, credentials: 'same-origin' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.json();
+  }
+
+  // Если сайт ещё не сделал ни одного запроса — сами узнаём школу, ученика и класс из сохранённого входа
+  async function resolveBase() {
+    if (S.base) return S.base;
+    let a = null;
+    try { a = JSON.parse(localStorage.getItem('e-school-auth-diary') || 'null'); } catch (e) { return null; }
+    const school = a && a.school && a.school.org_id;
+    const p = (a && a.person) || {};
+    const student = p.person_kind === 'PARENT' ? p.activeChild : p.profile_id;
+    if (!school || !student || !currentToken()) return null;
+    const d = new Date();
+    const day = `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.${d.getFullYear()}`;
+    const r = await fetch(`${API}/schools/${school}/students/${student}/classes`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Authorization: currentToken(), 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ from: day, to: day }),
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const cls = (Object.values(j.classes_by_date || {})[0] || [])[0] || (j.classes && j.classes[0] && j.classes[0].uuid);
+    if (!cls || S.base) return S.base;
+    S.base = `${API}/schools/${school}/classes/${cls}/students/${student}`;
+    return S.base;
+  }
+
+  async function pool(items, n, fn) {
+    let i = 0;
+    await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+      while (i < items.length) await fn(items[i++]);
+    }));
+  }
+
+  // ---------- 2. Загрузка данных ----------
+  // Кэш недель и уроков (общий для статистики и домашних заданий); сбрасывается кнопкой «Обновить» и при смене ребёнка
+  function cache() {
+    if (!S.cache || S.cache.base !== S.base) S.cache = { base: S.base, weeks: null, weeksV: null, days: {}, dv: {} };
+    return S.cache;
+  }
+  function getWeeks() {
+    const c = cache();
+    if (!c.weeks) {
+      c.weeks = api(`${API}/time_activities/week_activities`).then(w => (c.weeksV = [...w].sort((a, b) => a.start_ts - b.start_ts)));
+      c.weeks.catch(() => { if (S.cache === c) c.weeks = null; });
+    }
+    return c.weeks;
+  }
+  function weekDays(uuid) {
+    const c = cache();
+    if (!c.days[uuid]) {
+      c.days[uuid] = api(`${S.base}/lessons?week_activity_uuid=${encodeURIComponent(uuid)}`).then(d => (c.dv[uuid] = d || []));
+      c.days[uuid].catch(() => { delete c.days[uuid]; });
+    }
+    return c.days[uuid];
+  }
+
+  async function load(onProgress) {
+    const [weeks, activities, subjects, finals] = await Promise.all([
+      getWeeks(),
+      api(`${API}/time_activities`),
+      api(`${S.base}/educational_subjects`),
+      api(`${S.base}/final/whole`).catch(() => ({ marks: {} })),
+    ]);
+    const now = Date.now();
+    const past = weeks.filter(w => w.start_ts <= now);
+    const marks = [];
+    let done = 0;
+    await pool(past, 4, async w => {
+      const days = await weekDays(w.uuid);
+      for (const d of days) for (const s of d.slots || []) {
+        if (s.lesson_mark) marks.push({ date: d.date, subject: s.subject_id, title: s.subject_title, q: w.time_activity_id, ...s.lesson_mark });
+      }
+      onProgress && onProgress(++done, past.length);
+    });
+    marks.sort((a, b) => a.date - b.date);
+    const quarters = activities.filter(a => a.type === 'QUARTER').sort((a, b) => a.start_date - b.start_date);
+    return { marks, quarters, subjects, finals: finals.marks || {}, loadedAt: now };
+  }
+
+  // ---------- 3. Подсчёт ----------
+  const Q_NAMES = { FIRST_QUARTER: 'I четверть', SECOND_QUARTER: 'II четверть', THIRD_QUARTER: 'III четверть', FOURTH_QUARTER: 'IV четверть' };
+  const qName = t => Q_NAMES[t] || t;
+  const nums = m => (m.kind === 'SINGLE' || m.kind === 'DOUBLE')
+    ? String(m.mark).split('/').map(Number).filter(n => n >= 0 && n <= 10 && !Number.isNaN(n)) : [];
+  const mean = a => a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN;
+
+  function currentQuarter(quarters) {
+    const now = Date.now();
+    const inQ = quarters.find(q => q.start_date <= now && now <= q.end_date + 864e5);
+    if (inQ) return inQ.uuid;
+    const before = quarters.filter(q => q.start_date <= now);
+    return before.length ? before[before.length - 1].uuid : 'all';
+  }
+
+  function tensNeeded(sum, cnt, target) {
+    const thr = target - 0.5;
+    if (cnt && sum / cnt >= thr) return 0;
+    return Math.max(1, Math.ceil((cnt * thr - sum) / (10 - thr)));
+  }
+
+  function compute(data, qId) {
+    const qObj = data.quarters.find(q => q.uuid === qId);
+    const list = qId === 'all' ? data.marks : data.marks.filter(m => m.q === qId);
+    const names = Object.fromEntries(data.subjects.map(s => [s.uuid, s.name]));
+    const by = {};
+    for (const m of list) {
+      const s = by[m.subject] || (by[m.subject] = { id: m.subject, name: names[m.subject] || m.title, vals: [], series: [], absent: 0 });
+      if (m.kind === 'ABSENT') { s.absent++; continue; }
+      for (const v of nums(m)) { s.vals.push(v); s.series.push({ v, date: m.date }); }
+    }
+    const subjects = Object.values(by).map(s => {
+      const sum = s.vals.reduce((a, b) => a + b, 0), cnt = s.vals.length, avg = cnt ? sum / cnt : NaN;
+      const dist = Array(11).fill(0); s.vals.forEach(v => dist[v]++);
+      let trend = 0;
+      if (cnt >= 4) {
+        const k = Math.max(2, Math.round(cnt / 3));
+        const d = mean(s.vals.slice(-k)) - mean(s.vals.slice(0, -k));
+        trend = d >= 0.5 ? 1 : d <= -0.5 ? -1 : 0;
+      }
+      const rounded = cnt ? Math.floor(avg + 0.5) : null;
+      const target = rounded !== null && rounded < 10 ? rounded + 1 : null;
+      const fin = qObj && data.finals[s.id] && data.finals[s.id][qObj.title];
+      return { ...s, sum, cnt, avg, dist, trend, target, need: target ? tensNeeded(sum, cnt, target) : 0, final: fin ? fin.mark : null };
+    }).filter(s => s.cnt || s.absent);
+    const allVals = subjects.flatMap(s => s.vals);
+    const graded = subjects.filter(s => s.cnt);
+    return {
+      subjects,
+      avg: mean(allVals),
+      count: allVals.length,
+      absent: subjects.reduce((a, s) => a + s.absent, 0),
+      best: graded.length ? graded.reduce((a, b) => (b.avg > a.avg ? b : a)) : null,
+      worst: graded.length > 1 ? graded.reduce((a, b) => (b.avg < a.avg ? b : a)) : null,
+      dist: allVals.reduce((d, v) => (d[v]++, d), Array(11).fill(0)),
+      recent: list.slice(-12).reverse().map(m => ({ ...m, name: names[m.subject] || m.title })),
+    };
+  }
+
+  // ---------- 3б. Домашние задания ----------
+  const dayTs = d => (typeof d.date === 'number' ? d.date : /^\d+$/.test(String(d.date)) ? Number(d.date) : Date.parse(d.date));
+  const dayKey = ts => { const x = new Date(ts); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+
+  // Поле homework может быть строкой, объектом или списком; бывает с HTML-разметкой
+  function hwText(h) {
+    if (h == null) return '';
+    if (Array.isArray(h)) return h.map(hwText).filter(Boolean).join('\n');
+    if (typeof h === 'object') {
+      for (const k of ['text', 'description', 'content', 'value', 'homework', 'title']) if (typeof h[k] === 'string' && h[k].trim()) return hwText(h[k]);
+      return Object.values(h).filter(v => typeof v === 'string').join('\n').trim();
+    }
+    let s = String(h);
+    if (/<[a-z][^>]*>/i.test(s)) {
+      s = new DOMParser().parseFromString(s.replace(/<br\s*\/?>|<\/(p|div|li)>/gi, '\n'), 'text/html').body.textContent || '';
+    }
+    return s.replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  const schoolDays = days => days
+    .filter(d => (d.slots || []).some(s => s && (s.subject_id || s.subject_title)))
+    .map(d => ({ ts: dayTs(d), key: dayKey(dayTs(d)), slots: d.slots || [] }))
+    .sort((a, b) => a.ts - b.ts);
+  const hwItems = day => day.slots.map((s, i) => ({ n: i + 1, title: s && s.subject_title, text: hwText(s && s.homework), mark: s && s.lesson_mark }))
+    .filter(x => x.title && x.text);
+
+  // Открываем на следующем учебном дне после сегодняшнего (в пятницу — на понедельник)
+  async function pickHwStart() {
+    const weeks = await getWeeks();
+    if (!weeks.length) return null;
+    const today = dayKey(Date.now());
+    const sod = new Date(); sod.setHours(0, 0, 0, 0);
+    let i = weeks.findIndex(w => w.end_ts >= sod.getTime());
+    if (i < 0) i = weeks.length - 1;
+    for (let j = i; j < Math.min(i + 3, weeks.length); j++) {
+      const next = schoolDays(await weekDays(weeks[j].uuid)).find(d => d.key > today);
+      if (next) return { week: weeks[j].uuid, day: next.key };
+    }
+    return { week: weeks[i].uuid, day: 'week' };
+  }
+
+
+  // ---------- 4. Интерфейс (в стиле «Электронной школы») ----------
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const fmt = n => Number.isNaN(n) ? '—' : n.toFixed(2).replace('.', ',');
+  const tone = v => Number.isNaN(v) || v === null ? 'n' : v >= 8.5 ? 'a' : v >= 6.5 ? 'b' : v >= 4.5 ? 'c' : v >= 2.5 ? 'd' : 'e';
+  const markTone = m => m.kind === 'ABSENT' ? 'abs' : tone(mean(nums(m)));
+  const dateStr = ts => new Date(ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' });
+
+  // Цвета и шрифты взяты из темы самого сайта
+  const CSS = `
+  :host { all: initial; display: block; }
+  * { box-sizing: border-box; }
+  .root {
+    --primary: #4982DD; --primary-dark: #396BBB; --primary-bg: #DAEDFE;
+    --page: #F0F2F5; --paper: #fff; --head: #DCE5F1; --head-soft: #E4EAF3; --cyan: #EAF6FF;
+    --text: #252525; --text2: #5E5E5E; --line: #DCE5F1;
+    --a: #2A9D90; --a-bg: #DDF5F1; --b: #4982DD; --b-bg: #DAEDFE; --c: #C9940F; --c-bg: #FFF5DD;
+    --d: #E06A12; --d-bg: #FFEBDC; --e: #F14343; --e-bg: #FFE6E6; --n: #5E5E5E; --n-bg: #F0F2F5;
+    --abs: #BF31CC; --abs-bg: #F8E6F9; --link: #4982DD; --fab-shadow: rgba(73,130,221,.4);
+    font: 14px/1.45 'Inter Variable', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    color: var(--text); -webkit-font-smoothing: antialiased;
+  }
+  /* Тёмная тема: белое → чёрное, синий → серый; цвета отметок остаются, но ярче */
+  .root.dark {
+    --primary: #3b3b3b; --primary-dark: #2e2e2e; --primary-bg: #1f1f1f;
+    --page: #131313; --paper: #000; --head: #262626; --head-soft: #1b1b1b; --cyan: #1a1a1a;
+    --text: #E6E6E6; --text2: #9A9A9A; --line: #2a2a2a; --link: #C8C8C8; --fab-shadow: rgba(0,0,0,.6);
+    --a: #3CC2B2; --a-bg: #0F2E2A; --b: #6BA0F0; --b-bg: #15233A; --c: #E0B23A; --c-bg: #30260C; --d: #F08A3C; --d-bg: #341D0D;
+    --e: #FF6B6B; --e-bg: #381414; --n: #9A9A9A; --n-bg: #1a1a1a; --abs: #D46BE0; --abs-bg: #2E1431;
+    color-scheme: dark;
+  }
+  .root.dark .banner { background-image: linear-gradient(#ffffff0d 0.75px, transparent 0.75px), linear-gradient(to right, #ffffff0d 0.75px, transparent 0.75px); }
+  button { font: inherit; color: inherit; -webkit-tap-highlight-color: transparent; }
+  .fab {
+    position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 2147483646;
+    width: 52px; height: 52px; border-radius: 16px; border: 0; background: var(--primary); color: #fff;
+    box-shadow: 0 6px 18px var(--fab-shadow); display: grid; place-items: center; cursor: pointer;
+    transition: transform .15s, opacity .2s;
+  }
+  .fab:active { transform: scale(.92); }
+  .fab.wait { opacity: .45; }
+  .fab svg { width: 24px; height: 24px; }
+
+  .page { padding: 0 0 24px; animation: fade .18s ease-out; }
+  .page.overlay {
+    position: fixed; inset: 0; z-index: 2147483647; background: var(--page); overflow-y: auto;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
+    padding: calc(10px + env(safe-area-inset-top)) 10px calc(24px + env(safe-area-inset-bottom));
+  }
+  @keyframes fade { from { opacity: 0; transform: translateY(6px); } }
+
+  .banner {
+    position: relative; background: var(--head); border-radius: 20px; padding: 26px 104px 26px 28px; margin-bottom: 16px;
+    background-image: linear-gradient(#8C93F71a 0.75px, transparent 0.75px), linear-gradient(to right, #8C93F71a 0.75px, transparent 0.75px);
+    background-size: 40px 40px;
+  }
+  .banner h1 { font: 500 24px/1.25 'Unbounded Variable', Unbounded, 'Inter Variable', sans-serif; margin: 0; letter-spacing: -.01em; }
+  .banner .who { margin-top: 6px; font-size: 15px; color: var(--text2); font-weight: 500; }
+  .banner .acts { position: absolute; top: 18px; right: 18px; display: flex; gap: 8px; }
+  .sq { width: 38px; height: 38px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); display: grid; place-items: center; cursor: pointer; color: var(--text); }
+  .sq:hover { background: var(--cyan); }
+  .sq svg { width: 18px; height: 18px; }
+
+  .tabs { display: flex; gap: 8px; overflow-x: auto; margin-bottom: 16px; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { flex: none; height: 38px; padding: 0 24px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper); font-weight: 500; cursor: pointer; }
+  .tab:hover { background: var(--cyan); }
+  .tab.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+  .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+  .kpi { background: var(--paper); border-radius: 16px; padding: 16px 18px; }
+  .kpi b { display: block; font: 500 28px/1.15 'Unbounded Variable', Unbounded, sans-serif; font-variant-numeric: tabular-nums; }
+  .kpi span { display: block; margin-top: 4px; font-size: 13px; color: var(--text2); }
+  .kpi .sub { font-size: 12px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; align-items: start; }
+  .grid2 > *, .subjects > *, .kpis > * { min-width: 0; }
+  .section { background: var(--paper); border-radius: 20px; padding: 16px; margin-bottom: 16px; }
+  .grid2 .section { margin-bottom: 0; }
+  .shead { background: var(--head); border-radius: 8px; padding: 10px 14px; text-align: center; font-weight: 600; margin-bottom: 14px; position: relative; }
+  .shead button { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); border: 0; background: var(--paper); border-radius: 6px; padding: 4px 10px; font-size: 12px; font-weight: 500; color: var(--link); cursor: pointer; }
+
+  .bars { display: grid; grid-template-columns: repeat(10, 1fr); gap: 6px; align-items: end; height: 150px; padding: 0 4px; }
+  .bar { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 4px; }
+  .bar i { display: block; width: 100%; max-width: 40px; border-radius: 6px 6px 3px 3px; min-height: 3px; }
+  .bar small { font-size: 12px; color: var(--text2); font-variant-numeric: tabular-nums; font-weight: 500; }
+  .bar em { font-style: normal; font-size: 12px; font-weight: 600; min-height: 16px; }
+
+  .t-a { color: var(--a); } .t-b { color: var(--b); } .t-c { color: var(--c); } .t-d { color: var(--d); } .t-e { color: var(--e); } .t-n { color: var(--n); } .t-abs { color: var(--abs); }
+  .bg-a { background: var(--a); } .bg-b { background: var(--b); } .bg-c { background: var(--c); } .bg-d { background: var(--d); } .bg-e { background: var(--e); }
+  .pill { display: inline-grid; place-items: center; min-width: 32px; height: 28px; padding: 0 7px; border-radius: 8px; font-weight: 600; font-size: 14px; font-variant-numeric: tabular-nums; flex: none; }
+  .p-a { background: var(--a-bg); color: var(--a); } .p-b { background: var(--b-bg); color: var(--b); } .p-c { background: var(--c-bg); color: var(--c); }
+  .p-d { background: var(--d-bg); color: var(--d); } .p-e { background: var(--e-bg); color: var(--e); } .p-n { background: var(--n-bg); color: var(--n); } .p-abs { background: var(--abs-bg); color: var(--abs); }
+
+  .rows .row { display: flex; align-items: center; gap: 12px; padding: 9px 4px; border-top: 1px solid var(--head-soft); }
+  .rows .row:first-child { border-top: 0; padding-top: 0; }
+  .row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .lbl { font-size: 12px; color: var(--text2); display: block; }
+  .muted { color: var(--text2); font-size: 13px; }
+
+  .subjects { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+  .subj { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+  .subj-top { display: flex; align-items: center; gap: 10px; background: var(--head-soft); padding: 10px 14px; }
+  .subj-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .avg { font: 500 18px/1 'Unbounded Variable', Unbounded, sans-serif; font-variant-numeric: tabular-nums; }
+  .trend { font-size: 13px; width: 14px; text-align: center; }
+  .subj-body { padding: 10px 14px 12px; }
+  .subj-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--text2); }
+  .subj-meta b { color: var(--text); font-weight: 600; }
+  .marks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
+  .marks .pill { min-width: 28px; height: 26px; font-size: 13px; border-radius: 7px; }
+  .spark { display: block; width: 100%; height: 40px; margin-top: 8px; }
+
+  .center { text-align: center; padding: 48px 16px; color: var(--text2); background: var(--paper); border-radius: 20px; }
+  .progress { height: 6px; background: var(--head); border-radius: 3px; overflow: hidden; margin: 16px auto 0; max-width: 240px; }
+  .progress i { display: block; height: 100%; background: var(--primary); transition: width .2s; }
+  .note { font-size: 12px; color: var(--text2); margin: 4px 4px 0; line-height: 1.55; }
+
+  .page.emb { padding: 16px 0 0; }
+  .page.emb .section { margin-bottom: 0; }
+  .views { display: flex; gap: 4px; padding: 4px; background: var(--paper); border-radius: 12px; margin-bottom: 16px; overflow-x: auto; scrollbar-width: none; }
+  .views::-webkit-scrollbar { display: none; }
+  .view { flex: 1 0 auto; height: 38px; padding: 0 16px; border: 0; border-radius: 8px; background: transparent; font-weight: 500; cursor: pointer; color: var(--text2); white-space: nowrap; }
+  .view:hover { background: var(--cyan); color: var(--text); }
+  .view.on { background: var(--primary); color: #fff; }
+
+  .wk { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+  .wk b { flex: 1; text-align: center; font-weight: 600; }
+  .days { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 16px; scrollbar-width: none; padding-bottom: 2px; }
+  .days::-webkit-scrollbar { display: none; }
+  .day { flex: 1 1 0; min-width: 46px; max-width: 120px; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 8px 6px 7px; border-radius: 12px; border: 1px solid var(--line); background: var(--paper); cursor: pointer; }
+  .day:hover { background: var(--cyan); }
+  .day small { font-size: 12px; color: var(--text2); text-transform: capitalize; }
+  .day b { font: 500 18px/1.2 'Unbounded Variable', Unbounded, sans-serif; }
+  .day em { font-style: normal; font-size: 11px; color: var(--text2); min-height: 15px; }
+  .day.today { border-color: var(--primary); }
+  .day.on { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .day.on small, .day.on em { color: #fffc; }
+  .hwday + .hwday { margin-top: 18px; }
+  .hwday h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+  .hw { display: flex; gap: 12px; padding: 12px 4px; border-top: 1px solid var(--head-soft); }
+  .hwday h3 + .hw, .hw:first-child { border-top: 0; padding-top: 4px; }
+  .hw .n { flex: none; width: 28px; height: 28px; border-radius: 8px; background: var(--head-soft); display: grid; place-items: center; font-size: 13px; font-weight: 600; color: var(--text2); }
+  .hw .grow { flex: 1; min-width: 0; }
+  .hw .subj-t { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .hw .subj-t .pill { height: 22px; min-width: 26px; font-size: 12px; border-radius: 6px; }
+  .hw .txt { margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .hw .txt a { color: var(--link); }
+
+  .set { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; padding: 6px 4px; }
+  .set .grow { flex: 1 1 180px; }
+  .set .lbl { font-size: 12px; color: var(--text2); display: block; margin-top: 2px; }
+  .seg { display: flex; gap: 4px; padding: 3px; background: var(--page); border-radius: 10px; }
+  .seg button { height: 34px; padding: 0 14px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; font-weight: 500; color: var(--text2); white-space: nowrap; }
+  .seg button.on { background: var(--paper); color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+
+  @media (max-width: 900px) {
+    .kpis { grid-template-columns: repeat(2, 1fr); }
+    .grid2 { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 600px) {
+    .banner { padding: 18px 96px 18px 18px; border-radius: 16px; }
+    .banner h1 { font-size: 18px; }
+    .banner .who { font-size: 13px; }
+    .banner .acts { top: 14px; right: 12px; gap: 6px; }
+    .kpi { padding: 12px 14px; }
+    .kpi b { font-size: 22px; }
+    .section { padding: 12px; border-radius: 16px; }
+    .tab { padding: 0 16px; }
+    .view { padding: 0 10px; font-size: 13px; }
+    .page.emb { padding: 12px 16px 0; }
+    .seg button { padding: 0 10px; font-size: 13px; }
+    .subjects { grid-template-columns: 1fr; }
+    .bars { height: 120px; gap: 4px; }
+  }
+  `;
+
+  const ICON_CHART = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>';
+  const ICON_X = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+  const ICON_L = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>';
+  const ICON_RT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>';
+  const ICON_R ='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>';
+
+  function makeHost(id) {
+    const h = document.createElement('div');
+    h.id = id;
+    const sh = h.attachShadow({ mode: 'open' });
+    sh.innerHTML = `<style>${CSS}</style><div class="root${isDark() ? ' dark' : ''}"></div>`;
+    const root = sh.querySelector('.root');
+    ROOTS.push(root);
+    return { host: h, root };
+  }
+
+  let fabHost, fab, pageHost, page;
+  const V = { open: false, container: null, hidden: [], activeNav: [] };
+
+  function mount() {
+    if (fabHost || !document.body) return;
+    const f = makeHost('ediary-stats');
+    fabHost = f.host;
+    f.root.innerHTML = `<button class="fab wait" aria-label="Статистика">${ICON_CHART}</button>`;
+    fab = f.root.querySelector('.fab');
+    fab.addEventListener('click', open);
+    document.body.appendChild(fabHost);
+
+    const p = makeHost('ediary-stats-page');
+    pageHost = p.host;
+    p.root.innerHTML = '<div class="page"></div>';
+    page = p.root.querySelector('.page');
+    page.addEventListener('click', onPageClick);
+    updateFab();
+  }
+
+  function updateFab() {
+    if (!fab) return;
+    fab.classList.toggle('wait', !currentToken());
+    const hasOther = document.getElementById('ediary-stats-inline')?.isConnected || document.querySelector('.ediary-stats-nav');
+    fab.style.display = V.open || hasOther ? 'none' : '';
+  }
+
+  // ---------- Свой логотип вместо логотипа сайта (настройка «Логотип») ----------
+  // Картинка встроена в скрипт (WebP, 344×80), чтобы не зависеть от внешних ссылок
+  const LOGO = 'data:image/webp;base64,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';
+  // На сайте логотип = ссылка data-testid="side-menu-logo" (меню) или "header-logo" (мобильная шапка):
+  // внутри круглая иконка <svg>, а следом отдельный <svg> с надписью «Электронная школа». Прячем оба, ставим картинку.
+  const LOGO_LINKS = 'a[data-testid="side-menu-logo"], a[data-testid="header-logo"]';
+  function placeLogo() {
+    const custom = SET.logo !== 'site';
+    for (const a of document.querySelectorAll(LOGO_LINKS)) {
+      const next = a.nextElementSibling;
+      const mark = next && next.tagName.toLowerCase() === 'svg' ? next : null;
+      const icon = a.querySelector(':scope > svg');
+      let img = a.querySelector(':scope > img.eds-logo');
+      if (custom && !img) {
+        img = document.createElement('img');
+        img.className = 'eds-logo';
+        img.alt = 'Электронный Недодневник';
+        img.src = LOGO;
+        img.style.cssText = 'height:40px;width:auto;max-width:100%;display:block;border-radius:8px;';
+        a.appendChild(img);
+      } else if (!custom && img) img.remove();
+      for (const el of [icon, mark]) if (el && el.style.display !== (custom ? 'none' : '')) el.style.display = custom ? 'none' : '';
+    }
+  }
+
+  // ---------- Кнопка «Домашние задания» рядом с «Текущие уроки» / «Итоговые отметки» ----------
+  // Это две MUI-кнопки (contained = выбрана, outlined = нет). Наша — копия; при выборе меняемся с ними классами,
+  // прячем содержимое под рядом кнопок и показываем домашние задания на его месте.
+  const EM = { open: false, btn: null, group: null, row: null, host: null, page: null, hidden: [], saved: [] };
+  const btnSpan = b => b.querySelector('.MuiTypography-root') || b.querySelector('span:not(.MuiTouchRipple-root)');
+  function placeHwTab() {
+    const fin = [...document.querySelectorAll('button')].find(b => !b.classList.contains('eds-hw-tab') && b.textContent.trim() === 'Итоговые отметки');
+    if (!fin || !fin.parentElement || fin.parentElement.querySelector(':scope > .eds-hw-tab')) return;
+    const group = fin.parentElement;
+    const outl = [...group.children].find(b => b.classList.contains('MuiButton-outlined')) || fin;
+    const btn = outl.cloneNode(true);
+    btn.classList.add('eds-hw-tab');
+    btn.type = 'button';
+    btn.removeAttribute('data-testid');
+    btn.removeAttribute('id');
+    btn.querySelectorAll('.MuiTouchRipple-root').forEach(r => { r.innerHTML = ''; });
+    const sp = btnSpan(btn);
+    if (sp) sp.textContent = 'Домашние задания';
+    btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); if (!EM.open) embedEnter(btn); });
+    group.style.flexWrap = 'wrap';
+    group.appendChild(btn);
+  }
+
+  async function embedEnter(btn) {
+    if (V.open) close();
+    const group = btn.parentElement;
+    const row = group && group.parentElement && group.parentElement.parentElement;
+    if (!row || !row.parentElement) return;
+    const sibs = [...group.children].filter(b => b !== btn && b.tagName === 'BUTTON');
+    const tpl = b => (b ? [b.className, btnSpan(b) ? btnSpan(b).className : ''] : null);
+    const on = tpl(sibs.find(b => b.classList.contains('MuiButton-contained')));
+    const off = tpl(sibs.find(b => b.classList.contains('MuiButton-outlined')));
+    EM.saved = [];
+    const setCls = (b, t, extra) => {
+      if (!t) return;
+      const sp = btnSpan(b);
+      EM.saved.push([b, b.className]);
+      b.className = t[0] + (extra || '');
+      if (sp && t[1]) { EM.saved.push([sp, sp.className]); sp.className = t[1]; }
+    };
+    sibs.forEach(b => setCls(b, off));
+    setCls(btn, on, ' eds-hw-tab');
+    Object.assign(EM, { open: true, btn, group, row });
+    if (!EM.host) {
+      const h = makeHost('ediary-stats-hw');
+      EM.host = h.host;
+      h.root.innerHTML = '<div class="page emb"></div>';
+      EM.page = h.root.querySelector('.page');
+      EM.page.addEventListener('click', onPageClick);
+    }
+    row.insertAdjacentElement('afterend', EM.host);
+    embedHide();
+    if (!S.base && currentToken()) { try { await resolveBase(); } catch (e) { /* ниже */ } }
+    if (!EM.open) return;
+    if (!(currentToken() && S.base)) { EM.page.innerHTML = '<div class="center">Дневник ещё загружается. Подождите пару секунд и нажмите снова.</div>'; return; }
+    loadHw();
+  }
+  function embedHide() {
+    const hide = el => {
+      if (el === EM.host || EM.hidden.some(h => h.el === el)) return;
+      EM.hidden.push({ el, display: el.style.display });
+      el.style.display = 'none';
+    };
+    for (const el of EM.row.children) if (!el.contains(EM.group)) hide(el); // переключатель недель
+    for (let el = EM.row.nextElementSibling; el; el = el.nextElementSibling) hide(el); // уроки / итоговые отметки
+  }
+  function embedExit() {
+    if (!EM.open) return;
+    EM.open = false;
+    EM.saved.forEach(([el, cls]) => { el.className = cls; });
+    EM.hidden.forEach(h => { h.el.style.display = h.display; });
+    EM.saved = []; EM.hidden = [];
+    if (EM.host) EM.host.remove();
+  }
+  // Нажали «Текущие уроки» / «Итоговые отметки» или ушли в меню — возвращаем страницу сайта
+  document.addEventListener('click', e => {
+    if (!EM.open || !e.target.closest) return;
+    const b = e.target.closest('button, nav a');
+    if (b && b !== EM.btn && (EM.group.contains(b) || b.matches('nav a'))) embedExit();
+  }, true);
+
+  // Кнопка «Статистика» под датой недели («7 - 11 декабря 2026»)
+  const RE_WEEK = /^\d{1,2}(\s+[а-яё]+)?(\s+\d{4})?\s*[-–—]\s*\d{1,2}\s+[а-яё]+\s+\d{4}$/i;
+  function placeInline() {
+    const old = document.getElementById('ediary-stats-inline');
+    if (old && old.isConnected) return;
+    const label = [...document.querySelectorAll('span.MuiTypography-root')].find(s => RE_WEEK.test(s.textContent.trim()));
+    if (!label) return;
+    const btn = document.createElement('button');
+    btn.id = 'ediary-stats-inline';
+    btn.type = 'button';
+    btn.innerHTML = `<span style="display:inline-flex;width:16px;height:16px">${ICON_CHART}</span><span>Статистика</span>`;
+    btn.style.cssText = 'display:flex;align-items:center;gap:8px;margin:12px auto 0;height:36px;padding:0 22px;border-radius:8px;border:0;'
+      + 'background:var(--eds-primary,#4982DD);color:#fff;font-family:inherit;font-size:14px;font-weight:500;line-height:1;'
+      + 'cursor:pointer;-webkit-tap-highlight-color:transparent;';
+    btn.addEventListener('click', open);
+    (label.parentElement || label).insertAdjacentElement('afterend', btn);
+  }
+
+  // Пункт «Статистика» в боковом меню (на сайте два меню — обычное и мобильное, добавляем в оба)
+  function placeSidebar() {
+    for (const ul of new Set([...document.querySelectorAll('nav a.MuiListItemButton-root')].map(a => a.closest('ul')).filter(Boolean))) {
+      if (ul.querySelector(':scope > .ediary-stats-nav')) continue;
+      const lis = ul.querySelectorAll(':scope > li');
+      const li = lis[lis.length - 1];
+      if (!li || !li.querySelector('a')) continue;
+      const item = li.cloneNode(true);
+      item.classList.add('ediary-stats-nav');
+      item.removeAttribute('data-testid');
+      item.removeAttribute('id');
+      const a = item.querySelector('a');
+      a.removeAttribute('href');
+      a.removeAttribute('aria-current');
+      a.removeAttribute('data-discover');
+      a.classList.remove('active', 'Mui-selected');
+      a.setAttribute('role', 'button');
+      a.style.cursor = 'pointer';
+      const title = item.querySelector('h5, .MuiListItemText-primary');
+      if (title) title.textContent = 'Статистика';
+      const icon = item.querySelector('.MuiListItemIcon-root');
+      if (icon) icon.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>';
+      a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); open(); });
+      ul.appendChild(item);
+    }
+    syncNav();
+  }
+
+  // Пока открыта статистика — подсвечиваем наш пункт меню, а не «Дневник»
+  function syncNav() {
+    const ours = [...document.querySelectorAll('.ediary-stats-nav > a')];
+    if (V.open) {
+      document.querySelectorAll('nav a.active').forEach(a => {
+        if (ours.includes(a)) return;
+        a.classList.remove('active');
+        if (!V.activeNav.includes(a)) V.activeNav.push(a);
+      });
+      ours.forEach(a => a.classList.add('active'));
+    } else {
+      ours.forEach(a => a.classList.remove('active'));
+      V.activeNav.forEach(a => a.isConnected && a.classList.add('active'));
+      V.activeNav = [];
+    }
+  }
+
+  // Имя и класс ребёнка из шапки страницы — чтобы было видно, чья статистика
+  function who() {
+    const m = /обучающегося\s+(\d+\s*«[^»]+»)\s*класса,\s*([^\n]+)/.exec(document.body ? document.body.innerText : '');
+    return m ? `${m[2].trim()} · ${m[1].replace(/\s+/g, ' ')} класс` : '';
+  }
+
+  // Область содержимого справа от меню; в неё встраиваемся вместо текущей страницы
+  function findContainer() {
+    const bar = document.querySelector('header.MuiAppBar-root');
+    return (bar && bar.parentElement && bar.parentElement.querySelector(':scope > .MuiContainer-root'))
+      || document.querySelector('main .MuiContainer-root, .MuiContainer-root');
+  }
+
+  function hideSiblings() {
+    if (!V.container) return;
+    for (const el of V.container.children) {
+      if (el === pageHost || V.hidden.some(h => h.el === el)) continue;
+      V.hidden.push({ el, display: el.style.display });
+      el.style.display = 'none';
+    }
+  }
+
+  async function open() {
+    embedExit();
+    if (!pageHost) mount();
+    if (!V.open) {
+      V.who = who(); // запомнить до того, как спрячем шапку дневника
+      V.container = findContainer();
+      if (V.container) {
+        page.classList.remove('overlay');
+        V.container.appendChild(pageHost);
+        hideSiblings();
+        window.scrollTo(0, 0);
+      } else {
+        page.classList.add('overlay');
+        document.body.appendChild(pageHost);
+        document.documentElement.style.overflow = 'hidden';
+      }
+      V.open = true;
+      syncNav();
+      updateFab();
+    }
+    show();
+  }
+
+  // Показать текущую вкладку: статистика / домашние задания / настройки
+  async function show() {
+    if (S.view === 'settings') return renderSettings();
+    const view = S.view;
+    if (!S.base && currentToken()) {
+      setPage(shell('<div class="center">Загружаю…</div>'));
+      try { await resolveBase(); } catch (e) { /* покажем сообщение ниже */ }
+      if (!V.open || S.view !== view) return;
+    }
+    if (!(currentToken() && S.base)) {
+      setPage(shell('<div class="center">Дневник ещё загружается.<br>Подождите пару секунд и нажмите снова. Если не помогает — обновите страницу.</div>'));
+      return;
+    }
+    if (view === 'hw') return loadHw();
+    if (S.data && S.dataBase === S.base) return render();
+    if (S.loading) return statsLoading();
+    refresh();
+  }
+
+  function setPage(html) {
+    const y = page.classList.contains('overlay') ? page.scrollTop : null;
+    page.innerHTML = html;
+    if (y !== null) page.scrollTop = y;
+  }
+
+  function close() {
+    if (!V.open) return;
+    V.open = false;
+    pageHost.remove();
+    V.hidden.forEach(h => { h.el.style.display = h.display; });
+    V.hidden = [];
+    V.container = null;
+    document.documentElement.style.overflow = '';
+    syncNav();
+    updateFab();
+  }
+
+  // Переход по любому пункту меню сайта закрывает статистику
+  document.addEventListener('click', e => {
+    if (!V.open) return;
+    const a = e.target.closest && e.target.closest('nav a');
+    if (a && !a.closest('.ediary-stats-nav')) close();
+  }, true);
+  window.addEventListener('hashchange', close);
+
+  const errMsg = e => `<div class="center">Не удалось загрузить данные (${esc(e.message)}).<br><br>Обновите страницу и попробуйте снова. Если включён VPN — сайт может его блокировать.</div>`;
+
+  function statsLoading() {
+    setPage(shell(`<div class="center">Загружаю отметки за год…<div class="progress"><i style="width:${S.prog}%"></i></div></div>`));
+  }
+
+  function refresh() {
+    S.prog = 0;
+    statsLoading();
+    const forBase = S.base;
+    const p = load((d, t) => {
+      S.prog = Math.round(d / t * 100);
+      const b = S.view === 'stats' && page.querySelector('.progress i');
+      if (b) b.style.width = `${S.prog}%`;
+    })
+      .then(d => {
+        if (S.loading !== p) return;
+        S.loading = null;
+        if (S.base !== forBase) return refresh(); // ребёнка переключили во время загрузки
+        S.data = d; S.dataBase = forBase;
+        if (S.quarter === 'auto') S.quarter = currentQuarter(d.quarters);
+        if (V.open && S.view === 'stats') render();
+      })
+      .catch(e => {
+        if (S.loading !== p) return;
+        S.loading = null;
+        if (V.open && S.view === 'stats') setPage(shell(errMsg(e)));
+      });
+    S.loading = p;
+  }
+
+  // Домашние задания показываются в нашем окне (вкладка) и/или встроенными в страницу дневника
+  const hwVisible = () => (V.open && S.view === 'hw') || EM.open;
+  function hwOut(html) {
+    if (V.open && S.view === 'hw') setPage(shell(html));
+    if (EM.open && EM.page) EM.page.innerHTML = html;
+  }
+
+  // Домашние задания: грузим только нужные недели, а не весь год
+  async function loadHw() {
+    if (!S.hw || S.hw.base !== S.base) S.hw = { base: S.base, week: null, day: null };
+    const hw = S.hw;
+    const c = cache();
+    if (hw.week && c.dv[hw.week] && c.weeksV) return renderHw();
+    hwOut('<div class="center">Загружаю домашние задания…</div>');
+    try {
+      await getWeeks();
+      if (!hw.week) Object.assign(hw, await pickHwStart());
+      if (hw.week) await weekDays(hw.week);
+    } catch (e) {
+      if (hwVisible()) hwOut(errMsg(e));
+      return;
+    }
+    if (hwVisible() && S.hw === hw) renderHw();
+  }
+
+  async function hwMoveWeek(dir) {
+    const hw = S.hw;
+    let weeks;
+    try { weeks = await getWeeks(); } catch (e) { return hwOut(errMsg(e)); }
+    const i = weeks.findIndex(w => w.uuid === hw.week) + dir;
+    if (i < 0 || i >= weeks.length) return;
+    hw.week = weeks[i].uuid;
+    hw.day = null; // выберем первый учебный день, когда неделя загрузится
+    await loadHw();
+  }
+
+  function onPageClick(e) {
+    const t = e.target.closest('[data-act]');
+    if (!t) return;
+    const act = t.dataset.act;
+    if (act === 'close') close();
+    else if (act === 'refresh') {
+      if (S.view === 'hw') { S.cache = null; loadHw(); }
+      else if (!S.loading) { S.data = null; S.cache = null; refresh(); }
+    }
+    else if (act === 'view') { S.view = t.dataset.v; show(); }
+    else if (act === 'q') { S.quarter = t.dataset.q; render(); }
+    else if (act === 'sort') { S.sort = S.sort === 'name' ? 'avg' : 'name'; render(); }
+    else if (act === 'hwday') { S.hw.day = t.dataset.day; renderHw(); }
+    else if (act === 'hwweek') hwMoveWeek(Number(t.dataset.dir));
+    else if (act === 'set') {
+      SET[t.dataset.k] = t.dataset.v;
+      saveSettings();
+      applyTheme();
+      placeLogo();
+      renderSettings();
+    }
+  }
+
+  const VIEWS = [['stats', 'Статистика'], ['hw', 'Домашние задания'], ['settings', 'Настройки']];
+  const TITLES = { stats: 'Статистика успеваемости', hw: 'Домашние задания', settings: 'Настройки' };
+
+  function shell(body) {
+    const views = VIEWS.map(([v, t]) => `<button class="view ${S.view === v ? 'on' : ''}" data-act="view" data-v="${v}">${t}</button>`).join('');
+    return `<div class="banner"><h1>${TITLES[S.view]}</h1>${V.who ? `<div class="who">${esc(V.who)}</div>` : ''}
+      <div class="acts">${S.view !== 'settings' ? `<button class="sq" data-act="refresh" aria-label="Обновить" title="Обновить">${ICON_R}</button>` : ''}
+      <button class="sq" data-act="close" aria-label="Закрыть" title="Закрыть">${ICON_X}</button></div></div>
+      <div class="views">${views}</div>${body}`;
+  }
+
+  const linkify = s => esc(s).replace(/https?:\/\/[^\s<]+[^\s<.,;:!?)»"']/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+
+  function renderHw() {
+    const hw = S.hw;
+    const c = cache();
+    const days = schoolDays(c.dv[hw.week] || []);
+    const today = dayKey(Date.now());
+    if (!hw.day || (hw.day !== 'week' && !days.some(d => d.key === hw.day))) {
+      const d = days.find(x => x.key > today) || days[0]; // в текущей неделе — завтрашний день
+      hw.day = d ? d.key : 'week';
+    }
+    const tomorrow = dayKey(Date.now() + 864e5);
+
+    const chips = days.map(d => {
+      const n = hwItems(d).length;
+      const wd = new Date(d.ts).toLocaleDateString('ru-RU', { weekday: 'short' });
+      const tag = d.key === today ? 'сегодня' : d.key === tomorrow ? 'завтра' : n ? `${n} зад.` : '';
+      return `<button class="day ${hw.day === d.key ? 'on' : ''} ${d.key === today ? 'today' : ''}" data-act="hwday" data-day="${d.key}"><small>${wd}</small><b>${new Date(d.ts).getDate()}</b><em>${tag}</em></button>`;
+    }).join('') + (days.length ? `<button class="day ${hw.day === 'week' ? 'on' : ''}" data-act="hwday" data-day="week"><small>вся</small><b>≡</b><em>неделя</em></button>` : '');
+
+    const shown = hw.day === 'week' ? days : days.filter(d => d.key === hw.day);
+    const blocks = shown.map(d => {
+      const items = hwItems(d);
+      if (!items.length && hw.day === 'week') return '';
+      const h = new Date(d.ts).toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+      const head = h.charAt(0).toUpperCase() + h.slice(1);
+      const list = items.length ? items.map(x => `<div class="hw"><span class="n">${x.n}</span><div class="grow">
+          <div class="subj-t">${esc(x.title)}${x.mark ? `<span class="pill p-${markTone(x.mark)}">${esc(x.mark.mark)}</span>` : ''}</div>
+          <div class="txt">${linkify(x.text)}</div></div></div>`).join('')
+        : '<div class="muted">На этот день домашних заданий нет.</div>';
+      return `<div class="hwday"><h3>${esc(head)}</h3>${list}</div>`;
+    }).join('');
+
+    const allW = (c.weeksV || []);
+    const wi = allW.findIndex(w => w.uuid === hw.week);
+    const w = allW[wi];
+    const wkLabel = w ? `${new Date(w.start_ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })} – ${new Date(w.end_ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' })}` : '';
+    const body = `<div class="section">
+        <div class="wk"><button class="sq" data-act="hwweek" data-dir="-1" aria-label="Предыдущая неделя" ${wi <= 0 ? 'disabled style="opacity:.35"' : ''}>${ICON_L}</button>
+          <b>${esc(wkLabel)}</b>
+          <button class="sq" data-act="hwweek" data-dir="1" aria-label="Следующая неделя" ${wi < 0 || wi >= allW.length - 1 ? 'disabled style="opacity:.35"' : ''}>${ICON_RT}</button></div>
+        ${days.length ? `<div class="days">${chips}</div>${blocks || '<div class="muted">На этой неделе домашних заданий нет.</div>'}` : '<div class="center">На этой неделе уроков нет (каникулы?).</div>'}
+      </div>`;
+    hwOut(body);
+  }
+
+  function renderSettings() {
+    const seg = (k, opts) => `<div class="seg">${opts.map(([v, t]) => `<button class="${SET[k] === v ? 'on' : ''}" data-act="set" data-k="${k}" data-v="${v}">${t}</button>`).join('')}</div>`;
+    setPage(shell(`
+      <div class="section"><div class="shead">Оформление</div>
+        <div class="set"><div class="grow">Тема<span class="lbl">Тёмная тема меняет весь сайт дневника: белое — чёрное, синее — серое</span></div>
+          ${seg('theme', [['light', 'Светлая'], ['dark', 'Тёмная'], ['auto', 'Как в системе']])}</div>
+        <div class="set"><div class="grow">Логотип<span class="lbl">«Электронный Недодневник» вместо логотипа сайта</span></div>
+          ${seg('logo', [['custom', 'Свой'], ['site', 'Как на сайте']])}</div>
+      </div>
+      <p class="note">Статистика дневника ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
+  }
+
+  function spark(series) {
+    if (series.length < 2) return '';
+    const W = 300, H = 40, p = 5;
+    const x = i => p + (i * (W - 2 * p)) / (series.length - 1);
+    const y = v => H - p - ((v - 1) * (H - 2 * p)) / 9;
+    // накопленный средний балл — показывает направление, а не шум отдельных отметок
+    const run = []; let s = 0;
+    series.forEach((pt, i) => { s += pt.v; run.push(s / (i + 1)); });
+    const line = run.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join('');
+    const dots = series.map((pt, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(pt.v).toFixed(1)}" r="3" fill="var(--${tone(pt.v)})" opacity=".6"/>`).join('');
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><line x1="0" x2="${W}" y1="${y(8.5)}" y2="${y(8.5)}" stroke="var(--head)" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>${dots}<path d="${line}" fill="none" stroke="var(--link)" stroke-width="1.8" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+
+  function distBars(dist) {
+    const max = Math.max(1, ...dist.slice(1));
+    return `<div class="bars">${dist.slice(1).map((c, i) => {
+      const v = i + 1;
+      return `<div class="bar"><em class="t-${tone(v)}">${c || ''}</em><i class="bg-${tone(v)}" style="height:${(c / max) * 100}%;max-height:calc(100% - 40px);opacity:${c ? 1 : .18}"></i><small>${v}</small></div>`;
+    }).join('')}</div>`;
+  }
+
+  function render() {
+    const d = S.data;
+    const st = compute(d, S.quarter);
+    const tabs = [{ uuid: 'all', title: 'Весь год' }, ...d.quarters.filter(q => q.start_date <= Date.now())]
+      .map(q => `<button class="tab ${S.quarter === q.uuid ? 'on' : ''}" data-act="q" data-q="${esc(q.uuid)}">${esc(q.uuid === 'all' ? q.title : qName(q.title))}</button>`).join('');
+
+    const subs = [...st.subjects].sort(S.sort === 'avg'
+      ? (a, b) => (Number.isNaN(a.avg) ? 99 : a.avg) - (Number.isNaN(b.avg) ? 99 : b.avg)
+      : (a, b) => a.name.localeCompare(b.name, 'ru'));
+
+    const subjHtml = subs.map(s => {
+      const meta = [`<span><b>${s.cnt}</b> отм.</span>`];
+      if (s.absent) meta.push(`<span class="t-abs"><b class="t-abs">${s.absent}</b> пропуск.</span>`);
+      if (s.final) meta.push(`<span>За четверть: <b>${esc(s.final)}</b></span>`);
+      if (s.target && s.need) meta.push(`<span>До ${s.target}: <b>${s.need}×10</b></span>`);
+      const last = s.series.slice(-16).map(p => `<span class="pill p-${tone(p.v)}">${p.v}</span>`).join('');
+      const tr = s.trend > 0 ? '<span class="trend t-a" title="Растёт">▲</span>' : s.trend < 0 ? '<span class="trend t-e" title="Падает">▼</span>' : '';
+      return `<div class="subj"><div class="subj-top"><div class="subj-name" title="${esc(s.name)}">${esc(s.name)}</div>${tr}<div class="avg t-${tone(s.avg)}">${fmt(s.avg)}</div></div>
+        <div class="subj-body"><div class="subj-meta">${meta.join('')}</div>${spark(s.series)}${last ? `<div class="marks">${last}</div>` : ''}</div></div>`;
+    }).join('');
+
+    const recent = st.recent.map(m => `<div class="row"><span class="pill p-${markTone(m)}">${esc(m.mark)}</span><span class="grow">${esc(m.name)}</span><span class="muted">${dateStr(m.date)}</span></div>`).join('');
+    const high = st.count ? Math.round((st.dist[9] + st.dist[10]) / st.count * 100) : 0;
+
+    const body = !st.subjects.length
+      ? `<div class="tabs">${tabs}</div><div class="center">За этот период отметок пока нет.</div>`
+      : `<div class="tabs">${tabs}</div>
+      <div class="kpis">
+        <div class="kpi"><b class="t-${tone(st.avg)}">${fmt(st.avg)}</b><span>Средний балл</span></div>
+        <div class="kpi"><b>${st.count}</b><span>Отметок</span></div>
+        <div class="kpi"><b class="t-a">${high}%</b><span>Отметок 9–10</span></div>
+        <div class="kpi"><b class="${st.absent ? 't-abs' : ''}">${st.absent}</b><span>Пропусков</span></div>
+      </div>
+      <div class="grid2">
+        <div class="section"><div class="shead">Распределение отметок</div>${distBars(st.dist)}</div>
+        <div class="section"><div class="shead">Итоги</div><div class="rows">
+          ${st.best ? `<div class="row"><span class="pill p-${tone(st.best.avg)}">${fmt(st.best.avg)}</span><span class="grow"><span class="lbl">Лучший предмет</span>${esc(st.best.name)}</span></div>` : ''}
+          ${st.worst && st.worst !== st.best ? `<div class="row"><span class="pill p-${tone(st.worst.avg)}">${fmt(st.worst.avg)}</span><span class="grow"><span class="lbl">Слабее всего</span>${esc(st.worst.name)}</span></div>` : ''}
+          ${subs.filter(s => s.trend < 0).map(s => `<div class="row"><span class="pill p-e">▼</span><span class="grow"><span class="lbl">Снижается</span>${esc(s.name)}</span></div>`).join('')}
+          ${subs.filter(s => s.trend > 0).map(s => `<div class="row"><span class="pill p-a">▲</span><span class="grow"><span class="lbl">Растёт</span>${esc(s.name)}</span></div>`).join('')}
+        </div></div>
+      </div>
+      <div class="section"><div class="shead">По предметам<button data-act="sort">${S.sort === 'name' ? 'По баллу' : 'По алфавиту'}</button></div><div class="subjects">${subjHtml}</div></div>
+      <div class="section"><div class="shead">Последние отметки</div><div class="rows">${recent}</div></div>
+      <p class="note">▲▼ — последние отметки заметно выше/ниже прежних. «До 9: 3×10» — сколько десяток подряд нужно, чтобы средний дошёл до 8,5. Синяя линия — средний балл по ходу периода, точки — отдельные отметки, пунктир — уровень 8,5.<br>Обновлено ${new Date(d.loadedAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.</p>`;
+
+    setPage(shell(body));
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
+  else mount();
+
+  // Сайт — SPA: страница перерисовывается без перезагрузки. Следим, чтобы кнопки не пропадали.
+  let queued = false;
+  function tick() {
+    queued = false;
+    if (!document.body) return;
+    applyTheme(); // на случай, если сайт перезаписал <head>
+    if (!fabHost) mount();
+    else if (!fabHost.isConnected) document.body.appendChild(fabHost);
+    if (V.open) {
+      if (V.container && !pageHost.isConnected) close(); // сайт перерисовал область — выходим
+      else hideSiblings();
+    }
+    placeInline();
+    placeSidebar();
+    placeLogo();
+    placeHwTab();
+    if (EM.open) {
+      if (!EM.btn.isConnected || !EM.row.isConnected) embedExit(); // сайт перерисовал страницу
+      else embedHide(); // новые элементы под кнопками — тоже прячем
+    }
+    updateFab();
+  }
+  new MutationObserver(() => { if (!queued) { queued = true; setTimeout(tick, 250); } })
+    .observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(tick, 3000);
+})();

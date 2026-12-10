@@ -1,0 +1,138 @@
+# Статистика дневника — e-diary stats userscript
+
+Adds a statistics page to **diary.e-schools.by** (Belarus "Электронная школа"):
+averages per subject, mark distribution, trends, absences, quarter marks and
+"how many 10s to reach the next mark", plus a **homework** tab and a **settings** tab
+(dark theme). Everything runs in the browser. No server
+is involved and no password is entered: the script reuses the site's own login.
+
+- Script: `ediary-stats.user.js` (single file, no dependencies)
+- Current version: **1.6.0** (1.5.0: homework tab, settings, dark theme · 1.5.1: dark theme = black + gray, no blue · 1.5.2: custom logo "Электронный Недодневник" · 1.6.0: "Домашние задания" button on the diary page, logo fixed for the real site)
+- Built: Dec 2026
+
+---
+
+## 1. Installing
+
+**Easiest (auto-updates):** with Tampermonkey/Violentmonkey installed, open
+<https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js> and press **Install**. The manager then checks that link and updates the script by itself
+(Tampermonkey: once a day by default. Settings → General → "Check interval" changes it; "Check for userscript updates" in the menu forces it).
+
+**Releasing an update:** change the code, raise `// @version` **and** `const VERSION` (the manager only updates when `@version` goes up), commit, `git push`.
+
+| Platform | Manager | How |
+|---|---|---|
+| PC (Chromium) | Tampermonkey or Violentmonkey | New script → paste the file → Ctrl+S. In `chrome://extensions` → manager → Details, turn on **Allow user scripts** (or Developer mode). |
+| Android (Firefox, Iceraven) | Tampermonkey or Violentmonkey | **Don't paste.** The Android clipboard cuts it at 20,000 chars and the script breaks with `SyntaxError`. Install from a URL instead (see below). |
+| iPhone (Safari) | "Userscripts" app | Put the `.js` file in the app's folder in Files, then enable the extension for the site in Settings → Safari → Extensions. |
+
+**Installing on Android from this PC over USB:**
+```fish
+adb reverse tcp:8765 tcp:8765
+cd /path/with/only/the/script; python3 -m http.server 8765 --bind 127.0.0.1
+# on the phone, open: http://localhost:8765/ediary-stats.user.js → Install / Reinstall
+```
+Use only **one** manager per browser. The script won't run twice anyway, because of the `window.__ediaryStats` guard.
+
+**VPN:** the site blocks foreign IPs. On the PC, NordVPN's allowlist has
+`195.50.22.197/32` (diary) and `195.50.22.17/32` (login, oauth.rios.unibel.by).
+On the phone, exclude the browser from the VPN (split tunneling).
+
+---
+
+## 2. How it works
+
+```
+page loads ─► script starts at document-start (@inject-into page)
+           ├─ hooks XMLHttpRequest → captures school/class/student IDs from the site's own API calls
+           ├─ token: localStorage["e-school-auth-diary"].authToken (the site refreshes it every minute)
+           │          fallback: Authorization header captured from the site's XHR
+           ├─ if no IDs captured yet → resolveBase(): POST …/students/{id}/classes to find the class
+           └─ adds UI: sidebar item "Статистика", button under the week date, floating button
+click ─► show() picks the tab (S.view): stats | hw | settings
+stats ─► load(): week list → lessons for every past week (4 in parallel) + final marks + subjects
+      ─► compute(): stats per quarter → render() into a Shadow DOM inside the content area
+hw    ─► (from our tab, or the «Домашние задания» button on the diary page) pickHwStart(): first school day after today (Fri → Mon) → loads only that week → renderHw()
+         (‹ › loads other weeks on demand; weeks/lessons are cached in S.cache, shared with stats)
+```
+
+### Code map (`ediary-stats.user.js`)
+| Part | What it does |
+|---|---|
+| 0. `SET`, `applyTheme()` | Settings in localStorage `ediary-stats-settings` (`{theme: light\|dark\|auto}`). Dark theme recolors the site's own CSS rules (`recolorAll()`, plus a hook on `CSSStyleSheet.insertRule`, which MUI/emotion uses): white → black, light grays/blue-grays → dark gray, blue accent → gray, text → light, colored marks kept. Original values are saved, so switching back to light restores them. Mapping rules: `darkColor()`. Our Shadow DOM pages use `.root.dark` CSS variables. Inline `style="…"` colors and SVG `fill` attributes are not recolored |
+| 1. XHR hooks, `currentToken()`, `api()`, `resolveBase()` | Getting the auth token and IDs, making API calls |
+| 2. `cache()`, `getWeeks()`, `weekDays()`, `load()` | Cached week list / lessons per week; `load()` downloads the whole year of marks |
+| 3. `compute()`, `tensNeeded()`, `currentQuarter()` | All the math: averages, distribution, trends, "До 9: N×10" |
+| 3б. `hwText()`, `schoolDays()`, `hwItems()`, `pickHwStart()` | Homework: normalizes the `homework` field (string / object / list / HTML), picks the start day |
+| 4. `CSS`, `shell()`, `render()`, `renderHw()`, `renderSettings()` | Interface, styled with the site's own theme. `shell()` = banner + tab bar. To add a setting: add a default to `SET` and a row in `renderSettings()` using `seg(key, options)` |
+| `LOGO`, `placeLogo()` | Replaces the site's logo (setting `logo: custom\|site`). On the site the logo is `a[data-testid="side-menu-logo"]` (sidebar) / `a[data-testid="header-logo"]` (mobile header) with a 40×40 icon `<svg>` inside, followed by a sibling `<svg>` wordmark. We hide both and put our embedded WebP `<img class="eds-logo">` into the link. To change the picture: `magick in.png -quality 92 out.webp`, replace the base64 in `LOGO` |
+| `EM`, `placeHwTab()`, `embedEnter()`, `embedExit()` | Third button "Домашние задания" next to the site's "Текущие уроки" / "Итоговые отметки" (MUI Buttons; selected = `MuiButton-contained`, else `-outlined`). Clicking it swaps classes with the site's buttons, hides the row's week switcher and everything below the row, and inserts the homework view (`#ediary-stats-hw`). Clicking a site button or a menu item restores the page. Structure (from the site's `DiaryPage` bundle): `row > stack > group > [buttons]`, then content siblings |
+| `placeSidebar()`, `placeInline()`, `findContainer()` | Where the script plugs into the site's React page |
+| `tick()` + MutationObserver | Re-adds the buttons when the SPA redraws the page |
+
+### Site theme (taken from the site's bundle)
+Fonts: `Inter Variable` for text, `Unbounded Variable` for headings. Colors: primary `#4982DD`, light-blue
+headers `#DCE5F1`, page `#F0F2F5`, text `#252525` / `#5E5E5E`. Radii: 8 / 16 / 20px.
+
+---
+
+## 3. API reference
+
+Base: `https://diary.e-schools.by/api/v1/education/diary`, header `Authorization: <authToken>` (raw, no "Bearer").
+`S = /schools/{school}/classes/{class}/students/{student}`
+
+| Endpoint | Returns |
+|---|---|
+| `GET /time_activities` | Quarters and holidays: `{uuid, type: QUARTER\|HOLIDAYS, title: FIRST_QUARTER…, start_date, end_date}` |
+| `GET /time_activities/week_activities` | All weeks of the year: `{uuid, summary, time_activity_id (→ quarter), start_ts, end_ts}` |
+| `GET S/lessons?week_activity_uuid=…` | Days → `slots[]` with `subject_id`, `subject_title`, `homework`, **`lesson_mark`** |
+| `GET S/final/whole` | `{marks: {subject_id: {FIRST_QUARTER: {mark, kind}}}}` |
+| `GET S/educational_subjects` | `[{uuid, name}]` |
+| `POST /schools/{school}/students/{student}/classes` body `{"from":"dd.MM.yyyy","to":"dd.MM.yyyy"}` | `{classes_by_date, classes:[{uuid, class_number}]}` |
+
+`lesson_mark` = `{mark: "9", kind: "SINGLE"}`, `{mark: "8/9", kind: "DOUBLE"}` or `{mark: "н", kind: "ABSENT"}`.
+
+localStorage `e-school-auth-diary` = `{school:{org_id}, person:{profile_id, person_kind, activeChild?…}, authToken, refreshToken, issuedAt}`.
+For a parent account, `person_kind` is `PARENT` and the student is `person.activeChild`.
+
+---
+
+## 4. When something breaks
+
+| Symptom | Likely cause | What to give the AI |
+|---|---|---|
+| No buttons at all | Script not running: manager permissions, or a truncated install (`SyntaxError` in the console) | Console errors (F12), the manager's script list |
+| Buttons missing, but the stats open from the floating button | Site redesign: `placeSidebar` / `placeInline` / `placeHwTab` / `placeLogo` selectors | Saved page (Ctrl+S, "Webpage, Complete") |
+| Stats empty, or "HTTP 4xx" | API changed | New HAR: F12 → Network → filter `api/v1` → click around → **Save all as HAR (sanitized)** |
+| "Дневник ещё загружается" never goes away | Login storage key or format changed | Names of the `localStorage` keys (not their values) |
+
+**Prompt for any AI (Claude, OpenCode/Qwen…):**
+> Read README.md and ediary-stats.user.js in this folder. The script stopped working: <symptom>.
+> Here is <the console error / HAR / saved page>. Find the cause and fix it, keeping the code style.
+
+---
+
+## 5. Testing tools (`tools/`)
+
+| File | Use |
+|---|---|
+| `har-to-fixtures.py` | `python3 -I tools/har-to-fixtures.py file.har` → `tools/fixtures.js` (contains real marks, gitignored) |
+| `test-page.html` | Offline page (opens the stats; to test other tabs, click them via a small script — see `.view[data-v=hw]`) that replays fixtures into the script. Open it in Chromium with `--allow-file-access-from-files`. For the real fonts, download the two `.woff2` files from `/assets/` on the site into `tools/`. |
+| `rdp.py` | Firefox remote-debugging client for Android over USB: `adb forward tcp:6111 localabstract:org.mozilla.firefox/firefox-debugger-socket`, then `python3 -I tools/rdp.py eval '<js>'` (runs in the diary tab) or `addons`. Turn on Firefox → Settings → Remote debugging via USB first. |
+
+**Reading the site's code:** the JS bundles are public, but the server refuses curl's default user agent (502). Use a browser one:
+`curl -A 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36' https://diary.e-schools.by/` → `/assets/index-*.js` → chunks (`App-*.js` = layout/menu/logo, `DiaryPage-*.js` = diary page).
+
+Headless screenshot at phone size:
+```fish
+chromium --headless=new --allow-file-access-from-files --window-size=390,2400 \
+  --virtual-time-budget=5000 --screenshot=out.png file://$PWD/tools/test-page.html
+```
+
+---
+
+## 6. Ideas for later
+- Chrome Web Store / Firefox add-on version (one-click install, no copy-paste problems)
+- Compare quarters side by side; predicted quarter mark
+- Notification / badge when a new mark appears
+- Dark theme: check every site page on the real site; fix leftovers (inline styles, SVG fills) with targeted rules in `THEME_CSS`
