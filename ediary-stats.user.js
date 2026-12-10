@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.7.0
+// @version      1.8.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,18 +17,25 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.7.0';
+  const VERSION = '1.8.0';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
-  const SET = { theme: 'light', logo: 'custom', marks: 'on' }; // theme: light | dark | auto; logo: custom | site; marks: on | off
+  const SET = { theme: 'light', logo: 'custom', marks: 'on', fx: 'on' }; // theme: light | dark | auto; logo: custom | site; marks: on | off; fx: on | off
   try { Object.assign(SET, JSON.parse(localStorage.getItem(SET_KEY) || '{}')); } catch (e) { /* нет хранилища — значения по умолчанию */ }
   function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(SET)); } catch (e) { /* не сохранится, но работает */ } }
 
   // Тёмная тема для всего сайта: перекрашиваем CSS-правила самого сайта.
   // Белое → чёрное, светло-серое/голубоватое → тёмно-серое, синий акцент → серый, текст → светлый.
   // Цветные отметки (зелёные, красные…) не трогаем. Исходные значения запоминаем, чтобы вернуть светлую тему.
-  const THEME_CSS = `html.eds-dark { color-scheme: dark; background: #131313; --eds-primary: #3b3b3b; }`;
+  const THEME_CSS = `html.eds-dark { color-scheme: dark; background: #131313; --eds-primary: #3b3b3b; }
+    .eds-ten { position: relative; overflow: hidden; }
+    .eds-ten::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(110deg, transparent 35%, rgba(255,255,255,.6) 50%, transparent 65%); background-size: 250% 100%;
+      animation: eds-shine 3s ease-in-out infinite; }
+    html.eds-dark .eds-ten::after { background-image: linear-gradient(110deg, transparent 35%, rgba(255,255,255,.2) 50%, transparent 65%); }
+    @keyframes eds-shine { 0% { background-position: 150% 0; } 60%, 100% { background-position: -100% 0; } }
+    @media (prefers-reduced-motion: reduce) { .eds-ten::after { animation: none; display: none; } }`;
   const RC = { on: false, done: new Set(), orig: new WeakMap() };
 
   function parseColor(s) {
@@ -141,7 +148,7 @@
     else if (RC.on) restoreAll();
     RC.on = dark;
     if (document.documentElement.classList.contains('eds-dark') !== dark) document.documentElement.classList.toggle('eds-dark', dark);
-    ROOTS.forEach(r => r.classList.toggle('dark', dark));
+    ROOTS.forEach(r => { r.classList.toggle('dark', dark); r.classList.toggle('fx', SET.fx !== 'off'); });
     try { placeLogo(); } catch (e) { /* ещё рано: страница не загружена */ }
   }
   applyTheme();
@@ -419,6 +426,49 @@
     background-image: linear-gradient(#8C93F71a 0.75px, transparent 0.75px), linear-gradient(to right, #8C93F71a 0.75px, transparent 0.75px);
     background-size: 40px 40px;
   }
+  /* ---- Эффекты (класс .fx на .root; при «уменьшить движение» всё статично) ---- */
+  .banner { overflow: hidden; isolation: isolate; }
+  .banner > :not(.aurora) { position: relative; z-index: 1; }
+  .banner > .acts { position: absolute; }
+  .aurora { display: none; position: absolute; inset: 0; z-index: 0; pointer-events: none; }
+  .fx .aurora { display: block; }
+  .aurora i { position: absolute; width: 60%; height: 160%; border-radius: 50%; filter: blur(38px); opacity: .55; animation: drift 14s ease-in-out infinite alternate; }
+  .aurora i:nth-child(1) { background: #7FB2FF; left: -10%; top: -60%; }
+  .aurora i:nth-child(2) { background: #C59BFF; left: 35%; top: -30%; animation-duration: 18s; animation-delay: -5s; }
+  .aurora i:nth-child(3) { background: #6FE3C8; left: 65%; top: -70%; animation-duration: 16s; animation-delay: -9s; }
+  .root.dark .aurora i { opacity: .35; }
+  .root.dark .aurora i:nth-child(1) { background: #2F5BFF; } .root.dark .aurora i:nth-child(2) { background: #8A2BE2; } .root.dark .aurora i:nth-child(3) { background: #00B894; }
+  @keyframes drift { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(18%, 12%) scale(1.15); } 100% { transform: translate(-12%, 20%) scale(.95); } }
+
+  .fx .page.fx-in .kpi, .fx .page.fx-in .section, .fx .page.fx-in .subj { animation: pop .55s cubic-bezier(.2,.9,.3,1.25) both; animation-delay: calc(var(--i, 0) * 45ms); }
+  @keyframes pop { from { opacity: 0; transform: translateY(14px) scale(.96); } }
+  .fx .page.fx-in .bar i { animation: grow .8s cubic-bezier(.2,.9,.3,1.1) both; animation-delay: calc(200ms + var(--i, 0) * 40ms); transform-origin: bottom; }
+  @keyframes grow { from { transform: scaleY(0); } }
+  .fx .kpi { transition: transform .2s; } .fx .kpi:hover { transform: translateY(-2px); }
+  .kpi[data-act] { cursor: pointer; }
+
+  .radar { display: block; width: 100%; max-width: 380px; margin: 0 auto; overflow: visible; }
+  .radar text { font: 500 10px 'Inter Variable', Inter, sans-serif; fill: var(--text2); }
+  .fx .page.fx-in .radar .rpoly { animation: rgrow 1s cubic-bezier(.2,.9,.3,1.2) both .25s; transform-box: view-box; transform-origin: 180px 160px; }
+  @keyframes rgrow { from { transform: scale(0) rotate(-30deg); opacity: 0; } }
+  .fx .radar .rdot { animation: pulse 2.4s ease-in-out infinite; animation-delay: calc(var(--i, 0) * 120ms); transform-box: fill-box; transform-origin: center; }
+  @keyframes pulse { 50% { transform: scale(1.5); } }
+
+  .heatwrap { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
+  .heatdays { display: grid; grid-template-rows: repeat(6, var(--c, 14px)); gap: 3px; font-size: 10px; color: var(--text2); line-height: var(--c, 14px); }
+  .heat { display: grid; grid-auto-flow: column; grid-template-rows: repeat(6, var(--c, 14px)); grid-auto-columns: var(--c, 14px); gap: var(--g, 3px); }
+  .heat i { display: block; border-radius: 4px; background: var(--head-soft); cursor: default; }
+  .heat i.e { background: transparent; }
+  .heat i.on { outline: 2px solid var(--text); outline-offset: 1px; }
+  .fx .page.fx-in .heat i { animation: hpop .45s cubic-bezier(.2,.9,.3,1.4) both; animation-delay: calc(var(--d, 0) * 28ms + var(--r, 0) * 18ms); }
+  @keyframes hpop { from { transform: scale(0); opacity: 0; } }
+  .heatlegend { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--text2); }
+  .heatlegend b { flex: 0 1 140px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, hsla(0,85%,50%,.7), hsla(40,85%,50%,.7), hsla(60,85%,50%,.7), hsla(120,85%,45%,.7)); }
+  .heatinfo { margin-top: 8px; font-size: 13px; min-height: 19px; }
+
+  .confetti { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 2147483647; }
+  @media (prefers-reduced-motion: reduce) { .fx *, .fx *::before, .fx *::after { animation: none !important; transition: none !important; } }
+
   .banner h1 { font: 500 24px/1.25 'Unbounded Variable', Unbounded, 'Inter Variable', sans-serif; margin: 0; letter-spacing: -.01em; }
   .banner .who { margin-top: 6px; font-size: 15px; color: var(--text2); font-weight: 500; }
   .banner .acts { position: absolute; top: 18px; right: 18px; display: flex; gap: 8px; }
@@ -550,7 +600,7 @@
     const h = document.createElement('div');
     h.id = id;
     const sh = h.attachShadow({ mode: 'open' });
-    sh.innerHTML = `<style>${CSS}</style><div class="root${isDark() ? ' dark' : ''}"></div>`;
+    sh.innerHTML = `<style>${CSS}</style><div class="root${isDark() ? ' dark' : ''}${SET.fx !== 'off' ? ' fx' : ''}"></div>`;
     const root = sh.querySelector('.root');
     ROOTS.push(root);
     return { host: h, root };
@@ -715,7 +765,7 @@
   function colorMarks() {
     const on = SET.marks !== 'off';
     if (!on) {
-      document.querySelectorAll('[data-eds-mark]').forEach(el => { el.style.backgroundColor = ''; delete el.dataset.edsMark; });
+      document.querySelectorAll('[data-eds-mark]').forEach(el => { el.style.backgroundColor = ''; el.classList.remove('eds-ten'); delete el.dataset.edsMark; });
       return;
     }
     for (const th of document.querySelectorAll('thead th')) {
@@ -729,9 +779,11 @@
         const blocks = [...td.children].filter(el => el.tagName !== 'HR' && el.getAttribute('role') !== 'separator');
         for (const el of blocks.length ? blocks : [td]) {
           const txt = el.textContent.trim();
-          if (el.dataset.edsMark === txt) continue;
-          el.dataset.edsMark = txt;
+          const key = txt + (SET.fx !== 'off' ? '|fx' : '');
+          if (el.dataset.edsMark === key) continue;
+          el.dataset.edsMark = key;
           el.style.backgroundColor = markColor(txt); // пусто — вернётся цвет сайта
+          el.classList.toggle('eds-ten', SET.fx !== 'off' && txt === '10');
         }
       }
     }
@@ -969,6 +1021,13 @@
     else if (act === 'view') { S.view = t.dataset.v; show(); }
     else if (act === 'q') { S.quarter = t.dataset.q; render(); }
     else if (act === 'sort') { S.sort = S.sort === 'name' ? 'avg' : 'name'; render(); }
+    else if (act === 'confetti') confetti();
+    else if (act === 'heat') {
+      page.querySelectorAll('.heat i.on').forEach(x => x.classList.remove('on'));
+      t.classList.add('on');
+      const info = page.querySelector('.heatinfo');
+      if (info) info.textContent = t.dataset.info;
+    }
     else if (act === 'hwday') { S.hw.day = t.dataset.day; renderHw(); }
     else if (act === 'hwweek') hwMoveWeek(Number(t.dataset.dir));
     else if (act === 'set') {
@@ -986,7 +1045,7 @@
 
   function shell(body) {
     const views = VIEWS.map(([v, t]) => `<button class="view ${S.view === v ? 'on' : ''}" data-act="view" data-v="${v}">${t}</button>`).join('');
-    return `<div class="banner"><h1>${TITLES[S.view]}</h1>${V.who ? `<div class="who">${esc(V.who)}</div>` : ''}
+    return `<div class="banner"><div class="aurora"><i></i><i></i><i></i></div><h1>${TITLES[S.view]}</h1>${V.who ? `<div class="who">${esc(V.who)}</div>` : ''}
       <div class="acts">${S.view !== 'settings' ? `<button class="sq" data-act="refresh" aria-label="Обновить" title="Обновить">${ICON_R}</button>` : ''}
       <button class="sq" data-act="close" aria-label="Закрыть" title="Закрыть">${ICON_X}</button></div></div>
       <div class="views">${views}</div>${body}`;
@@ -1048,6 +1107,8 @@
           ${seg('logo', [['custom', 'Свой'], ['site', 'Как на сайте']])}</div>
         <div class="set"><div class="grow">Цветные отметки<span class="lbl">Ячейка с отметкой в дневнике: 10 — зелёная, ниже — желтее, 1 — алая</span></div>
           ${seg('marks', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
+        <div class="set"><div class="grow">Эффекты<span class="lbl">Анимации, паутина и карта отметок появляются с анимацией, конфетти, блеск на десятках</span></div>
+          ${seg('fx', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       </div>
       <p class="note">Статистика дневника ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
   }
@@ -1069,8 +1130,110 @@
     const max = Math.max(1, ...dist.slice(1));
     return `<div class="bars">${dist.slice(1).map((c, i) => {
       const v = i + 1;
-      return `<div class="bar"><em class="t-${tone(v)}">${c || ''}</em><i class="bg-${tone(v)}" style="height:${(c / max) * 100}%;max-height:calc(100% - 40px);opacity:${c ? 1 : .18}"></i><small>${v}</small></div>`;
+      return `<div class="bar"><em class="t-${tone(v)}">${c || ''}</em><i class="bg-${tone(v)}" style="--i:${i};height:${(c / max) * 100}%;max-height:calc(100% - 40px);opacity:${c ? 1 : .18}"></i><small>${v}</small></div>`;
     }).join('')}</div>`;
+  }
+
+  // ---- Эффекты: паутина предметов, тепловая карта, счётчики, конфетти ----
+  const hue = v => Math.round((Math.max(1, Math.min(10, v)) - 1) / 9 * 120);
+  const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const fxOn = () => SET.fx !== 'off' && !reducedMotion();
+
+  function radar(subjects) {
+    const g = subjects.filter(s => s.cnt).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+    if (g.length < 3) return '<div class="muted" style="text-align:center;padding:40px 0">Нужно хотя бы 3 предмета с отметками.</div>';
+    const cx = 180, cy = 160, R = 112, n = g.length;
+    const pt = (i, r) => { const a = (-90 + 360 * i / n) * Math.PI / 180; return [cx + r * Math.cos(a), cy + r * Math.sin(a)]; };
+    const poly = r => g.map((_, i) => pt(i, r).map(v => v.toFixed(1)).join(',')).join(' ');
+    const rings = [2, 4, 6, 8, 10].map(v => `<polygon points="${poly(R * v / 10)}" fill="none" stroke="var(--line)" stroke-width="${v === 10 ? 1.4 : 1}"/>`).join('');
+    const axes = g.map((_, i) => { const [x, y] = pt(i, R); return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--line)"/>`; }).join('');
+    const avg = mean(g.map(s => s.avg));
+    const data = g.map((s, i) => pt(i, R * s.avg / 10).map(v => v.toFixed(1)).join(',')).join(' ');
+    const dots = g.map((s, i) => { const [x, y] = pt(i, R * s.avg / 10); return `<circle class="rdot" style="--i:${i}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4" fill="hsl(${hue(s.avg)},80%,48%)"><title>${esc(s.name)}: ${fmt(s.avg)}</title></circle>`; }).join('');
+    const labels = g.map((s, i) => {
+      const [x, y] = pt(i, R + 16), c = x - cx;
+      const anchor = Math.abs(c) < 8 ? 'middle' : c > 0 ? 'start' : 'end';
+      const short = s.name.length > 13 ? `${s.name.slice(0, 12)}…` : s.name;
+      return `<text x="${x.toFixed(1)}" y="${(y + 3).toFixed(1)}" text-anchor="${anchor}">${esc(short)}</text>`;
+    }).join('');
+    return `<svg class="radar" viewBox="0 0 360 320">${rings}${axes}
+      <g class="rpoly"><polygon points="${data}" fill="hsla(${hue(avg)},85%,50%,.22)" stroke="hsl(${hue(avg)},75%,45%)" stroke-width="2.2" stroke-linejoin="round"/></g>
+      ${dots}${labels}</svg>`;
+  }
+
+  function heatmap(d, qId) {
+    const qObj = d.quarters.find(q => q.uuid === qId);
+    const list = qId === 'all' ? d.marks : d.marks.filter(m => m.q === qId);
+    const first = qObj ? qObj.start_date : (d.quarters[0] ? d.quarters[0].start_date : (list[0] && list[0].date));
+    if (!first) return '';
+    const last = Math.min(Date.now(), qObj ? qObj.end_date + 864e5 : Date.now());
+    const by = {};
+    for (const m of list) {
+      const k = dayKey(m.date), e = by[k] || (by[k] = { vals: [], abs: 0, txt: [] });
+      if (m.kind === 'ABSENT') e.abs++; else e.vals.push(...nums(m));
+      e.txt.push(`${m.title}: ${m.mark}`);
+    }
+    const start = new Date(first); start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - (start.getDay() + 6) % 7); // к понедельнику
+    let cells = '', col = 0;
+    for (const day = new Date(start); day.getTime() <= last; col++) {
+      for (let r = 0; r < 7; r++, day.setDate(day.getDate() + 1)) {
+        if (r === 6) continue; // воскресенье не показываем
+        const ts = day.getTime(), k = dayKey(ts), e = by[k];
+        if (ts < first - 864e5 || ts > last) { cells += '<i class="e"></i>'; continue; }
+        let bg = '';
+        if (e && e.vals.length) bg = `background:hsla(${hue(mean(e.vals))},85%,50%,.75)`;
+        else if (e && e.abs) bg = 'background:var(--abs-bg)';
+        const info = `${dateStr(ts)}${e ? ` — ${e.txt.join(', ')}` : ''}`;
+        cells += `<i style="--d:${col};--r:${r};${bg}" title="${esc(info)}" data-act="heat" data-info="${esc(info)}"></i>`;
+      }
+    }
+    const c = col <= 10 ? 26 : col <= 16 ? 20 : 14; // мало недель (четверть) — клетки крупнее
+    return `<div class="heatwrap" style="--c:${c}px;--g:${c > 14 ? 4 : 3}px"><div class="heatdays"><span>Пн</span><span></span><span>Ср</span><span></span><span>Пт</span><span></span></div><div class="heat">${cells}</div></div>
+      <div class="heatlegend"><span>1</span><b></b><span>10</span><span style="margin-left:auto">нажмите на день</span></div><div class="heatinfo muted"></div>`;
+  }
+
+  function countUp() {
+    for (const el of page.querySelectorAll('[data-count]')) {
+      const to = parseFloat(el.dataset.count), dec = Number(el.dataset.dec || 0), suf = el.dataset.suf || '';
+      if (Number.isNaN(to)) continue;
+      const t0 = performance.now(), dur = 1000;
+      const step = now => {
+        const k = Math.min(1, (now - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+        el.textContent = (to * e).toFixed(dec).replace('.', ',') + suf;
+        if (k < 1 && el.isConnected) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
+  }
+
+  function confetti() {
+    if (!fxOn() || !page) return;
+    const host = page.parentNode;
+    const cv = document.createElement('canvas');
+    cv.className = 'confetti';
+    host.appendChild(cv);
+    const dpr = window.devicePixelRatio || 1, W = window.innerWidth, H = window.innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    const ctx = cv.getContext('2d'); ctx.scale(dpr, dpr);
+    const colors = ['#2A9D90', '#4982DD', '#C9940F', '#F14343', '#BF31CC', '#6FE3C8', '#FFD166'];
+    const P = Array.from({ length: 160 }, (_, i) => ({
+      x: W / 2 + (Math.random() - .5) * 80, y: H * .35, vx: (Math.random() - .5) * 14, vy: -Math.random() * 14 - 4,
+      s: 5 + Math.random() * 6, r: Math.random() * 6, vr: (Math.random() - .5) * .4, c: colors[i % colors.length], round: Math.random() < .3,
+    }));
+    const t0 = performance.now();
+    const frame = now => {
+      const t = now - t0;
+      ctx.clearRect(0, 0, W, H);
+      for (const p of P) {
+        p.vy += .38; p.vx *= .985; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.globalAlpha = Math.max(0, 1 - t / 2800); ctx.fillStyle = p.c;
+        if (p.round) { ctx.beginPath(); ctx.arc(0, 0, p.s / 2, 0, 7); ctx.fill(); } else ctx.fillRect(-p.s / 2, -p.s / 4, p.s, p.s / 2);
+        ctx.restore();
+      }
+      if (t < 2800) requestAnimationFrame(frame); else cv.remove();
+    };
+    requestAnimationFrame(frame);
   }
 
   function render() {
@@ -1083,14 +1246,14 @@
       ? (a, b) => (Number.isNaN(a.avg) ? 99 : a.avg) - (Number.isNaN(b.avg) ? 99 : b.avg)
       : (a, b) => a.name.localeCompare(b.name, 'ru'));
 
-    const subjHtml = subs.map(s => {
+    const subjHtml = subs.map((s, i) => {
       const meta = [`<span><b>${s.cnt}</b> отм.</span>`];
       if (s.absent) meta.push(`<span class="t-abs"><b class="t-abs">${s.absent}</b> пропуск.</span>`);
       if (s.final) meta.push(`<span>За четверть: <b>${esc(s.final)}</b></span>`);
       if (s.target && s.need) meta.push(`<span>До ${s.target}: <b>${s.need}×10</b></span>`);
       const last = s.series.slice(-16).map(p => `<span class="pill p-${tone(p.v)}">${p.v}</span>`).join('');
       const tr = s.trend > 0 ? '<span class="trend t-a" title="Растёт">▲</span>' : s.trend < 0 ? '<span class="trend t-e" title="Падает">▼</span>' : '';
-      return `<div class="subj"><div class="subj-top"><div class="subj-name" title="${esc(s.name)}">${esc(s.name)}</div>${tr}<div class="avg t-${tone(s.avg)}">${fmt(s.avg)}</div></div>
+      return `<div class="subj" style="--i:${Math.min(i, 14) + 9}"><div class="subj-top"><div class="subj-name" title="${esc(s.name)}">${esc(s.name)}</div>${tr}<div class="avg t-${tone(s.avg)}">${fmt(s.avg)}</div></div>
         <div class="subj-body"><div class="subj-meta">${meta.join('')}</div>${spark(s.series)}${last ? `<div class="marks">${last}</div>` : ''}</div></div>`;
     }).join('');
 
@@ -1101,25 +1264,38 @@
       ? `<div class="tabs">${tabs}</div><div class="center">За этот период отметок пока нет.</div>`
       : `<div class="tabs">${tabs}</div>
       <div class="kpis">
-        <div class="kpi"><b class="t-${tone(st.avg)}">${fmt(st.avg)}</b><span>Средний балл</span></div>
-        <div class="kpi"><b>${st.count}</b><span>Отметок</span></div>
-        <div class="kpi"><b class="t-a">${high}%</b><span>Отметок 9–10</span></div>
-        <div class="kpi"><b class="${st.absent ? 't-abs' : ''}">${st.absent}</b><span>Пропусков</span></div>
+        <div class="kpi" style="--i:0" data-act="confetti" title="Нажмите 🎉"><b class="t-${tone(st.avg)}" data-count="${st.avg}" data-dec="2">${fmt(st.avg)}</b><span>Средний балл</span></div>
+        <div class="kpi" style="--i:1"><b data-count="${st.count}">${st.count}</b><span>Отметок</span></div>
+        <div class="kpi" style="--i:2"><b class="t-a" data-count="${high}" data-suf="%">${high}%</b><span>Отметок 9–10</span></div>
+        <div class="kpi" style="--i:3"><b class="${st.absent ? 't-abs' : ''}" data-count="${st.absent}">${st.absent}</b><span>Пропусков</span></div>
       </div>
       <div class="grid2">
-        <div class="section"><div class="shead">Распределение отметок</div>${distBars(st.dist)}</div>
-        <div class="section"><div class="shead">Итоги</div><div class="rows">
+        <div class="section" style="--i:4"><div class="shead">Распределение отметок</div>${distBars(st.dist)}</div>
+        <div class="section" style="--i:5"><div class="shead">Итоги</div><div class="rows">
           ${st.best ? `<div class="row"><span class="pill p-${tone(st.best.avg)}">${fmt(st.best.avg)}</span><span class="grow"><span class="lbl">Лучший предмет</span>${esc(st.best.name)}</span></div>` : ''}
           ${st.worst && st.worst !== st.best ? `<div class="row"><span class="pill p-${tone(st.worst.avg)}">${fmt(st.worst.avg)}</span><span class="grow"><span class="lbl">Слабее всего</span>${esc(st.worst.name)}</span></div>` : ''}
           ${subs.filter(s => s.trend < 0).map(s => `<div class="row"><span class="pill p-e">▼</span><span class="grow"><span class="lbl">Снижается</span>${esc(s.name)}</span></div>`).join('')}
           ${subs.filter(s => s.trend > 0).map(s => `<div class="row"><span class="pill p-a">▲</span><span class="grow"><span class="lbl">Растёт</span>${esc(s.name)}</span></div>`).join('')}
         </div></div>
       </div>
-      <div class="section"><div class="shead">По предметам<button data-act="sort">${S.sort === 'name' ? 'По баллу' : 'По алфавиту'}</button></div><div class="subjects">${subjHtml}</div></div>
+      <div class="grid2">
+        <div class="section" style="--i:6"><div class="shead">Паутина предметов</div>${radar(st.subjects)}</div>
+        <div class="section" style="--i:7"><div class="shead">Карта отметок по дням</div>${heatmap(d, S.quarter)}</div>
+      </div>
+      <div class="section" style="--i:8"><div class="shead">По предметам<button data-act="sort">${S.sort === 'name' ? 'По баллу' : 'По алфавиту'}</button></div><div class="subjects">${subjHtml}</div></div>
       <div class="section"><div class="shead">Последние отметки</div><div class="rows">${recent}</div></div>
       <p class="note">▲▼ — последние отметки заметно выше/ниже прежних. «До 9: 3×10» — сколько десяток подряд нужно, чтобы средний дошёл до 8,5. Синяя линия — средний балл по ходу периода, точки — отдельные отметки, пунктир — уровень 8,5.<br>Обновлено ${new Date(d.loadedAt).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}.</p>`;
 
+    const fxKey = `${S.quarter}|${d.loadedAt}`;
+    const fresh = S.fxKey !== fxKey;
+    S.fxKey = fxKey;
     setPage(shell(body));
+    page.classList.toggle('fx-in', fresh && fxOn());
+    if (fresh && fxOn()) {
+      countUp();
+      const weekAgo = Date.now() - 7 * 864e5;
+      if (!S.confettiDone && d.marks.some(m => m.date >= weekAgo && m.mark === '10')) { S.confettiDone = true; setTimeout(confetti, 500); }
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mount);
