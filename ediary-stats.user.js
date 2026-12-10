@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.11.0
+// @version      1.11.1
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,7 +17,7 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.11.0';
+  const VERSION = '1.11.1';
   const UPDATE_URL = 'https://raw.githubusercontent.com/aalexmeup/ediary-stats/main/ediary-stats.user.js';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
@@ -932,8 +932,8 @@
   // Нажали «Текущие уроки» / «Итоговые отметки» или ушли в меню — возвращаем страницу сайта
   document.addEventListener('click', e => {
     if (!EM.open || !e.target.closest) return;
-    const b = e.target.closest('button, nav a');
-    if (b && b !== EM.btn && (EM.group.contains(b) || b.matches('nav a'))) embedExit();
+    const b = e.target.closest(`button, ${MENU_A}`);
+    if (b && b !== EM.btn && (EM.group.contains(b) || b.matches(MENU_A))) embedExit();
   }, true);
 
   // ---------- Цветные отметки в таблице дневника (настройка «Цветные отметки») ----------
@@ -1013,6 +1013,17 @@
     (label.parentElement || label).insertAdjacentElement('afterend', btn);
   }
 
+  // На телефоне меню сайта — выезжающая панель (MUI Drawer), которая рисуется в конце <body>, а не внутри <nav>
+  const MENU_A = 'nav a, .MuiDrawer-paper a';
+  const MENU_ITEMS = 'nav a.MuiListItemButton-root, .MuiDrawer-paper a.MuiListItemButton-root';
+  const MENU_ACTIVE = 'nav a.active, .MuiDrawer-paper a.active';
+  // Закрыть выезжающее меню (как делают пункты самого сайта): клик по затемнению
+  function closeDrawer() {
+    for (const bd of document.querySelectorAll('.MuiDrawer-root.MuiModal-root .MuiBackdrop-root')) {
+      if (getComputedStyle(bd).visibility !== 'hidden' && getComputedStyle(bd).opacity !== '0') bd.click();
+    }
+  }
+
   // Пункты «Дневник++» и «Калькулятор отметок» в боковом меню (на сайте два меню — обычное и мобильное, добавляем в оба)
   const NAV_ITEMS = [
     { cls: 'ediary-main-nav', title: 'Дневник++', view: 'stats',
@@ -1021,7 +1032,7 @@
       icon: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="2.5"/><path d="M8.5 6.5h7M8.5 11h.01M12 11h.01M15.5 11h.01M8.5 14.5h.01M12 14.5h.01M15.5 14.5v3.5M8.5 18h.01M12 18h.01"/></svg>' },
   ];
   function placeSidebar() {
-    for (const ul of new Set([...document.querySelectorAll('nav a.MuiListItemButton-root')].map(a => a.closest('ul')).filter(Boolean))) {
+    for (const ul of new Set([...document.querySelectorAll(MENU_ITEMS)].map(a => a.closest('ul')).filter(Boolean))) {
       for (const it of NAV_ITEMS) {
         if (ul.querySelector(`:scope > .${it.cls}`)) continue;
         const lis = [...ul.querySelectorAll(':scope > li:not(.ediary-stats-nav)')];
@@ -1042,7 +1053,7 @@
         if (title) title.textContent = it.title;
         const icon = item.querySelector('.MuiListItemIcon-root');
         if (icon) icon.innerHTML = it.icon;
-        a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); open(it.view); });
+        a.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); closeDrawer(); open(it.view); });
         ul.appendChild(item);
         updateBadges();
       }
@@ -1054,7 +1065,7 @@
   function syncNav() {
     const ours = [...document.querySelectorAll('.ediary-stats-nav > a')];
     if (V.open) {
-      document.querySelectorAll('nav a.active').forEach(a => {
+      document.querySelectorAll(MENU_ACTIVE).forEach(a => {
         if (ours.includes(a)) return;
         a.classList.remove('active');
         if (!V.activeNav.includes(a)) V.activeNav.push(a);
@@ -1160,7 +1171,7 @@
   // Переход по любому пункту меню сайта закрывает статистику
   document.addEventListener('click', e => {
     if (!V.open) return;
-    const a = e.target.closest && e.target.closest('nav a');
+    const a = e.target.closest && e.target.closest(MENU_A);
     if (a && !a.closest('.ediary-stats-nav')) close();
   }, true);
   window.addEventListener('hashchange', close);
