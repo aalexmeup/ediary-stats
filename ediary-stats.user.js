@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Статистика дневника
 // @namespace    ediary-stats
-// @version      1.6.2
+// @version      1.7.0
 // @description  Средние баллы, распределение отметок, тренды, пропуски, домашние задания и тёмная тема для diary.e-schools.by
 // @match        https://diary.e-schools.by/*
 // @run-at       document-start
@@ -17,11 +17,11 @@
   if (window.__ediaryStats) return;
   window.__ediaryStats = true;
 
-  const VERSION = '1.6.2';
+  const VERSION = '1.7.0';
 
   // ---------- 0. Настройки и тёмная тема (применяется сразу, чтобы не мигало белым) ----------
   const SET_KEY = 'ediary-stats-settings';
-  const SET = { theme: 'light', logo: 'custom' }; // theme: light | dark | auto; logo: custom | site
+  const SET = { theme: 'light', logo: 'custom', marks: 'on' }; // theme: light | dark | auto; logo: custom | site; marks: on | off
   try { Object.assign(SET, JSON.parse(localStorage.getItem(SET_KEY) || '{}')); } catch (e) { /* нет хранилища — значения по умолчанию */ }
   function saveSettings() { try { localStorage.setItem(SET_KEY, JSON.stringify(SET)); } catch (e) { /* не сохранится, но работает */ } }
 
@@ -691,6 +691,52 @@
     if (b && b !== EM.btn && (EM.group.contains(b) || b.matches('nav a'))) embedExit();
   }, true);
 
+  // ---------- Цветные отметки в таблице дневника (настройка «Цветные отметки») ----------
+  // 10 — зелёный, 9 — с желтизной, 5 — жёлтый, 1 — алый; прозрачность 70 %. «8/9» — по среднему.
+  function markColor(txt) {
+    const m = /^(\d{1,2})(?:\s*\/\s*(\d{1,2}))?$/.exec(txt);
+    if (!m) return '';
+    const vals = [m[1], m[2]].filter(Boolean).map(Number).filter(v => v >= 1 && v <= 10);
+    if (!vals.length) return '';
+    const v = vals.reduce((a, b) => a + b, 0) / vals.length;
+    return `hsla(${Math.round((v - 1) / 9 * 120)}, 85%, 50%, .3)`;
+  }
+  // На сайте: в таблице дня колонка «Отметка»; в её ячейке по блоку на каждый урок (между ними <hr>)
+  function colPos(row, cell) {
+    let pos = 0;
+    for (const c of row.children) { if (c === cell) return pos; pos += c.colSpan || 1; }
+    return -1;
+  }
+  function cellAt(row, pos) {
+    let p = 0;
+    for (const c of row.children) { if (p === pos) return c; p += c.colSpan || 1; if (p > pos) return null; }
+    return null;
+  }
+  function colorMarks() {
+    const on = SET.marks !== 'off';
+    if (!on) {
+      document.querySelectorAll('[data-eds-mark]').forEach(el => { el.style.backgroundColor = ''; delete el.dataset.edsMark; });
+      return;
+    }
+    for (const th of document.querySelectorAll('thead th')) {
+      if (th.textContent.trim() !== 'Отметка') continue;
+      const table = th.closest('table');
+      const pos = colPos(th.parentElement, th);
+      if (!table || pos < 0) continue;
+      for (const body of table.tBodies) for (const tr of body.rows) {
+        const td = cellAt(tr, pos);
+        if (!td) continue;
+        const blocks = [...td.children].filter(el => el.tagName !== 'HR' && el.getAttribute('role') !== 'separator');
+        for (const el of blocks.length ? blocks : [td]) {
+          const txt = el.textContent.trim();
+          if (el.dataset.edsMark === txt) continue;
+          el.dataset.edsMark = txt;
+          el.style.backgroundColor = markColor(txt); // пусто — вернётся цвет сайта
+        }
+      }
+    }
+  }
+
   // Кнопка «Статистика» под датой недели («7 - 11 декабря 2026»)
   const RE_WEEK = /^\d{1,2}(\s+[а-яё]+)?(\s+\d{4})?\s*[-–—]\s*\d{1,2}\s+[а-яё]+\s+\d{4}$/i;
   function placeInline() {
@@ -930,6 +976,7 @@
       saveSettings();
       applyTheme();
       placeLogo();
+      colorMarks();
       renderSettings();
     }
   }
@@ -999,6 +1046,8 @@
           ${seg('theme', [['light', 'Светлая'], ['dark', 'Тёмная'], ['auto', 'Как в системе']])}</div>
         <div class="set"><div class="grow">Логотип<span class="lbl">«Электронный Недодневник» вместо логотипа сайта</span></div>
           ${seg('logo', [['custom', 'Свой'], ['site', 'Как на сайте']])}</div>
+        <div class="set"><div class="grow">Цветные отметки<span class="lbl">Ячейка с отметкой в дневнике: 10 — зелёная, ниже — желтее, 1 — алая</span></div>
+          ${seg('marks', [['on', 'Вкл'], ['off', 'Выкл']])}</div>
       </div>
       <p class="note">Статистика дневника ${VERSION}. Настройки хранятся только в этом браузере.</p>`));
   }
@@ -1092,6 +1141,7 @@
     placeSidebar();
     placeLogo();
     placeHwTab();
+    colorMarks();
     if (EM.open) {
       if (!EM.btn.isConnected || !EM.row.isConnected) embedExit(); // сайт перерисовал страницу
       else embedHide(); // новые элементы под кнопками — тоже прячем
