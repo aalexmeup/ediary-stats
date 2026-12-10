@@ -15,7 +15,6 @@
         "today": "#1f5272"
       },
       "effect": "snow",
-      "font": "Nunito",
       "bgImage": "radial-gradient(circle at 15% 0%, #1f5a80 0%, transparent 45%), radial-gradient(circle at 90% 100%, #183f63 0%, transparent 50%), linear-gradient(180deg, #0d1c2b, #0a1520)",
       "glass": true
     }
